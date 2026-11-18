@@ -1,0 +1,157 @@
+package com.yearring.music;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+public final class Song {
+    public final String id;
+    public final String title;
+    public final String artist;
+    public final String album;
+    public final String coverArt;
+    public final String genre;
+    public final List<String> genres;
+    public final int year;
+    public final int duration;
+    public final boolean starred;
+    public final String suffix;
+    public final String contentType;
+    public final String created;
+
+    public Song(
+            String id,
+            String title,
+            String artist,
+            String album,
+            String coverArt,
+            String genre,
+            int year,
+            int duration,
+            boolean starred,
+            String suffix,
+            String contentType,
+            String created
+    ) {
+        this(id, title, artist, album, coverArt, genre, year, duration, starred,
+                suffix, contentType, created, List.of());
+    }
+
+    public Song(
+            String id,
+            String title,
+            String artist,
+            String album,
+            String coverArt,
+            String genre,
+            int year,
+            int duration,
+            boolean starred,
+            String suffix,
+            String contentType,
+            String created,
+            List<String> genres
+    ) {
+        this.id = stringOrEmpty(id);
+        this.title = stringOrEmpty(title);
+        this.artist = stringOrEmpty(artist);
+        this.album = stringOrEmpty(album);
+        this.coverArt = stringOrEmpty(coverArt);
+        LinkedHashSet<String> labels = new LinkedHashSet<>();
+        addGenre(labels, genre);
+        if (genres != null) {
+            for (String label : genres) addGenre(labels, label);
+        }
+        this.genres = Collections.unmodifiableList(new ArrayList<>(labels));
+        this.genre = genre != null && !genre.isBlank()
+                ? genre : (this.genres.isEmpty() ? "" : this.genres.get(0));
+        this.year = year;
+        this.duration = duration;
+        this.starred = starred;
+        this.suffix = stringOrEmpty(suffix);
+        this.contentType = stringOrEmpty(contentType);
+        this.created = stringOrEmpty(created);
+    }
+
+    public static Song fromJson(JSONObject value) {
+        if (value == null) throw new IllegalArgumentException("歌曲元数据不能为空");
+        List<String> genres = new ArrayList<>();
+        JSONArray labels = value.optJSONArray("genres");
+        if (labels != null) {
+            for (int i = 0; i < labels.length(); i++) {
+                Object label = labels.opt(i);
+                if (label instanceof JSONObject object) genres.add(jsonString(object, "name", ""));
+                else if (label instanceof String text) genres.add(text);
+            }
+        }
+        return new Song(
+                jsonString(value, "id", ""),
+                jsonString(value, "title", "未命名歌曲"),
+                jsonString(value, "artist", "未知音乐人"),
+                jsonString(value, "album", "未知专辑"),
+                jsonString(value, "coverArt", ""),
+                jsonString(value, "genre", ""),
+                value.optInt("year"),
+                value.optInt("duration"),
+                value.has("starred") && !value.isNull("starred")
+                        && !Boolean.FALSE.equals(value.opt("starred")),
+                jsonString(value, "suffix", ""),
+                jsonString(value, "contentType", ""),
+                jsonString(value, "created", ""),
+                genres
+        );
+    }
+
+    public Song withStarred(boolean value) {
+        return new Song(id, title, artist, album, coverArt, genre, year, duration,
+                value, suffix, contentType, created, genres);
+    }
+
+    public JSONObject toJson() {
+        try {
+            JSONObject value = new JSONObject();
+            value.put("id", id);
+            value.put("title", title);
+            value.put("artist", artist);
+            value.put("album", album);
+            value.put("coverArt", coverArt);
+            value.put("genre", genre);
+            JSONArray labels = new JSONArray();
+            for (String label : genres) labels.put(new JSONObject().put("name", label));
+            value.put("genres", labels);
+            value.put("year", year);
+            value.put("duration", duration);
+            if (starred) value.put("starred", true);
+            value.put("suffix", suffix);
+            value.put("contentType", contentType);
+            value.put("created", created);
+            return value;
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    public String subtitle() {
+        StringBuilder text = new StringBuilder(artist);
+        if (!album.isBlank()) text.append(" · ").append(album);
+        if (year > 0) text.append(" · ").append(year);
+        return text.toString();
+    }
+
+    private static void addGenre(LinkedHashSet<String> labels, String value) {
+        if (value != null && !value.isBlank()) labels.add(value.trim());
+    }
+
+    private static String stringOrEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static String jsonString(JSONObject value, String key, String fallback) {
+        Object field = value.opt(key);
+        return field instanceof String text ? text : fallback;
+    }
+}
