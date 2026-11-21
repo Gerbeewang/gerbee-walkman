@@ -144,8 +144,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         credentials = new CredentialStore(this);
         favorites = new FavoriteStore(this);
-        images = new ImageLoader();
         config = credentials.load();
+        images = new ImageLoader(config.baseUrl);
         root = new FrameLayout(this);
         root.setBackgroundColor(PAPER);
         setContentView(root);
@@ -171,6 +171,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         smartModeGeneration++;
         config = serverConfig;
         client = new SubsonicClient(serverConfig);
+        if (images != null) images.shutdown();
+        images = new ImageLoader(serverConfig.baseUrl);
         if (playback != null) playback.setClient(client);
     }
 
@@ -256,10 +258,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 try {
                     SubsonicClient test = new SubsonicClient(candidate);
                     test.ping();
-                    credentials.save(candidate);
+                    boolean saved = credentials.save(candidate);
                     main.post(() -> {
                         setClient(candidate);
                         connect.setEnabled(true);
+                        if (!saved) {
+                            message("无法保存登录信息",
+                                    "已连接到服务器，但本机安全存储不可用，下次启动需要重新登录。");
+                        }
                         showMain();
                     });
                 } catch (Exception error) {
@@ -280,6 +286,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showMain() {
         root.removeAllViews();
+        if (favorites.isCorrupt()) {
+            // The damaged payload was copied aside and favourite writes are blocked; tell the user
+            // instead of silently showing an empty list (which used to be overwritten for good).
+            message("收藏数据无法读取",
+                    "本机收藏数据已损坏。原始内容已备份到应用设置中，收藏写入已暂停，"
+                            + "请更新或重新安装后再试。");
+        }
         shell = column(0);
         root.addView(shell, match());
         content = new FrameLayout(this);
@@ -558,7 +571,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             ImageView cover = artworkImage();
             art.addView(cover, match());
             String coverUrl = client.coverUrl(item.coverArt, 300);
-            if (!coverUrl.isBlank()) images.load(coverUrl, cover);
+            if (!Compat.isBlank(coverUrl)) images.load(coverUrl, cover);
             row.addView(art, size(dp(58), dp(58)));
 
             LinearLayout meta = column(0);
@@ -649,7 +662,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         try {
             return favorites.merge(client.starredSongs());
         } catch (Exception ignored) {
-            return favorites.merge(List.of());
+            return favorites.merge(Compat.listOf());
         }
     }
 
@@ -811,6 +824,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     credentials.clear();
                     config = new ServerConfig("", "", "", false);
                     client = null;
+                    if (playback != null) {
+                        // Stop audio and drop every reference to the old server before the login
+                        // screen: otherwise playback continues with the previous credentials and
+                        // stale metadata stays visible.
+                        playback.stopAndClear();
+                    }
                     showLogin();
                 })
                 .show());
@@ -952,7 +971,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void performSearch(EditText search, SearchAction action) {
         String query = search.getText().toString().trim();
-        if (query.isBlank()) {
+        if (Compat.isBlank(query)) {
             toast("请输入要搜索的内容");
             return;
         }
@@ -994,7 +1013,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void renderSongs(LinearLayout target, List<Song> songs, boolean sortable) {
         target.removeAllViews();
         removeAlphabetIndexBar();
-        List<Song> sorted = sortable ? sortedSongs(songs) : new ArrayList<>(songs == null ? List.of() : songs);
+        List<Song> sorted = sortable ? sortedSongs(songs) : new ArrayList<>(songs == null ? Compat.listOf() : songs);
         visibleSongs = new ArrayList<>(sorted);
         if (sorted.isEmpty()) {
             TextView empty = text("这里还没有歌曲", 16, MUTED, Typeface.NORMAL);
@@ -1049,7 +1068,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private List<Song> sortedSongs(List<Song> songs) {
-        List<Song> sorted = new ArrayList<>(songs == null ? List.of() : songs);
+        List<Song> sorted = new ArrayList<>(songs == null ? Compat.listOf() : songs);
         Comparator<Song> comparator = switch (songSortMode) {
             case ADDED_ASC -> Comparator
                     .comparingLong(this::addedAtMillis)
@@ -1101,7 +1120,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private long addedAtMillis(Song song) {
-        if (song == null || song.created == null || song.created.isBlank()) return 0L;
+        if (song == null || song.created == null || Compat.isBlank(song.created)) return 0L;
         try {
             return Instant.parse(song.created).toEpochMilli();
         } catch (Exception ignored) {
@@ -1181,9 +1200,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private char indexLetterForSong(Song song) {
         if (song == null) return '#';
         return firstIndexLetter(switch (songSortMode) {
-            case ARTIST_ASC -> song.artist.isBlank() ? song.title : song.artist;
+            case ARTIST_ASC -> Compat.isBlank(song.artist) ? song.title : song.artist;
             case TITLE_ASC -> song.title;
-            case ALBUM_ASC -> song.album.isBlank() ? song.title : song.album;
+            case ALBUM_ASC -> Compat.isBlank(song.album) ? song.title : song.album;
             default -> song.title;
         });
     }
@@ -1588,7 +1607,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             @Override public void close() { dialog.dismiss(); }
             @Override public void more() {
                 if (playback != null && playback.current() != null)
-                    showSongMenu(playback.current(), List.of(playback.current()), 0);
+                    showSongMenu(playback.current(), Compat.listOf(playback.current()), 0);
             }
             @Override public void previous() { if (playback != null) playback.previous(); }
             @Override public void toggle() { if (playback != null) playback.toggle(); }
@@ -1626,12 +1645,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void loadArtwork(ImageView target, Song song) {
         target.setTag(null);
         if (song == null) return;
-        if (song.coverArt.startsWith("http://") || song.coverArt.startsWith("https://")) {
-            images.load(song.coverArt, target);
-            return;
-        }
-        String server = client == null ? "" : client.coverUrl(song, 600);
-        if (!server.isBlank()) images.load(server, target);
+        // Never fetch song.coverArt directly: it comes from the server and may be any URL, which
+        // would make the phone issue requests to arbitrary hosts. Always go through the configured
+        // server (ImageLoader additionally pins the host and caps the payload).
+        if (client == null) return;
+        String server = client.coverUrl(song, 600);
+        if (!Compat.isBlank(server)) images.load(server, target);
     }
 
     @Override
@@ -1866,12 +1885,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private String readableError(Exception error) {
-        String message = error.getMessage();
-        if (message == null || message.isBlank()) return "未知错误";
+        // Server-supplied text is attacker controlled and must never be shown verbatim (UI
+        // spoofing). Only locally produced exception types are translated.
+        if (error instanceof SubsonicClient.ServerError) {
+            return "服务器拒绝了请求（错误码 " + ((SubsonicClient.ServerError) error).code + "）";
+        }
+        String message = error == null ? null : error.getMessage();
+        if (message == null || Compat.isBlank(message)) return "未知错误";
         if (message.contains("Unable to resolve host")) return "找不到服务器，请检查地址和网络";
         if (message.contains("Connection refused")) return "服务器拒绝连接";
         if (message.contains("timeout") || message.contains("timed out")) return "连接超时";
-        return message;
+        return "网络或服务器错误";
     }
 
     private void toast(String message) {

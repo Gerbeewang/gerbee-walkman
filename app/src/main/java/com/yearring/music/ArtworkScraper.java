@@ -67,7 +67,7 @@ public final class ArtworkScraper {
             JSONObject item = results.optJSONObject(i);
             if (item == null) continue;
             String small = item.optString("artworkUrl100");
-            if (small.isBlank()) continue;
+            if (Compat.isBlank(small)) continue;
             candidates.add(new Candidate(
                     item.optString("collectionName", album),
                     item.optString("artistName", artist),

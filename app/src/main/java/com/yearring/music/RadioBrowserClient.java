@@ -20,7 +20,7 @@ public final class RadioBrowserClient {
 
     public List<RadioStation> search(String query) throws Exception {
         String clean = query == null ? "" : query.trim();
-        if (clean.isBlank()) return List.of();
+        if (Compat.isBlank(clean)) return Compat.listOf();
         String endpoint = Uri.parse(SEARCH_ENDPOINT).buildUpon()
                 .appendQueryParameter("name", clean)
                 .appendQueryParameter("hidebroken", "true")
@@ -36,13 +36,13 @@ public final class RadioBrowserClient {
             JSONObject item = values.optJSONObject(i);
             if (item == null) continue;
             String url = item.optString("url_resolved", item.optString("url"));
-            if (url.isBlank() || !seen.add(url)) continue;
+            if (Compat.isBlank(url) || !seen.add(url)) continue;
             String country = item.optString("country");
             String codec = item.optString("codec");
             int bitrate = item.optInt("bitrate");
             StringBuilder subtitle = new StringBuilder();
-            if (!country.isBlank()) subtitle.append(country);
-            if (!codec.isBlank()) {
+            if (!Compat.isBlank(country)) subtitle.append(country);
+            if (!Compat.isBlank(codec)) {
                 if (subtitle.length() > 0) subtitle.append(" · ");
                 subtitle.append(codec);
             }

@@ -38,7 +38,7 @@ public final class Song {
             String created
     ) {
         this(id, title, artist, album, coverArt, genre, year, duration, starred,
-                suffix, contentType, created, List.of());
+                suffix, contentType, created, Compat.listOf());
     }
 
     public Song(
@@ -67,7 +67,7 @@ public final class Song {
             for (String label : genres) addGenre(labels, label);
         }
         this.genres = Collections.unmodifiableList(new ArrayList<>(labels));
-        this.genre = genre != null && !genre.isBlank()
+        this.genre = genre != null && !Compat.isBlank(genre)
                 ? genre : (this.genres.isEmpty() ? "" : this.genres.get(0));
         this.year = year;
         this.duration = duration;
@@ -137,13 +137,13 @@ public final class Song {
 
     public String subtitle() {
         StringBuilder text = new StringBuilder(artist);
-        if (!album.isBlank()) text.append(" · ").append(album);
+        if (!Compat.isBlank(album)) text.append(" · ").append(album);
         if (year > 0) text.append(" · ").append(year);
         return text.toString();
     }
 
     private static void addGenre(LinkedHashSet<String> labels, String value) {
-        if (value != null && !value.isBlank()) labels.add(value.trim());
+        if (value != null && !Compat.isBlank(value)) labels.add(value.trim());
     }
 
     private static String stringOrEmpty(String value) {

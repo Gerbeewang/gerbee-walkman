@@ -86,6 +86,8 @@ public final class PlaybackService extends Service {
     private int sequenceIndex = -1;
     private boolean loading;
     private boolean compatibilityFallback;
+    /** False after a terminal playback error: the 500 ms ticker must not recreate the notification. */
+    private boolean foregroundActive;
     private Mode mode = Mode.SEQUENTIAL;
     private Integer radioFromYear;
     private Integer radioToYear;
@@ -175,6 +177,31 @@ public final class PlaybackService extends Service {
             genrePool = null;
         }
         this.client = client;
+    }
+
+    /**
+     * Stops playback and forgets everything that belongs to the current server. Used when the user
+     * switches servers, so the old credentials and metadata do not linger in memory.
+     */
+    public void stopAndClear() {
+        cancelRadioRequest();
+        handler.removeCallbacks(progressTask);
+        releasePlayer();
+        foregroundActive = false;
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException ignored) {
+        }
+        stopSelf();
+        sequenceQueue.clear();
+        sequenceIndex = -1;
+        currentSong = null;
+        currentLyrics = LyricsDocument.empty();
+        currentLyricText = "";
+        client = null;
+        streamOverrideUrl = null;
+        notifyPlayback();
+        notifyLyricsLoaded();
     }
 
     public void addListener(Listener listener) {
@@ -375,20 +402,26 @@ public final class PlaybackService extends Service {
             sequenceQueue.clear();
             sequenceIndex = -1;
             radioExecutor.execute(() -> {
+                List<Song> allSongs;
                 try {
-                    List<Song> allSongs = requestedClient.allSongs();
-                    handler.post(() -> {
-                        if (requestGeneration != radioGeneration || client != requestedClient
-                                || mode != Mode.SEQUENTIAL) return;
-                        sequenceQueueRevision++;
-                        sequenceQueue.clear();
-                        sequenceQueue.addAll(allSongs);
-                        int index = findInSequence(currentSong);
-                        sequenceIndex = index >= 0 ? index : 0;
-                        updateMediaSession();
-                    });
-                } catch (Exception ignored) {
+                    allSongs = requestedClient.allSongs();
+                } catch (Exception error) {
+                    // Loading the queue failed: keep whatever was queued before instead of leaving
+                    // an empty sequence that makes next()/previous() dead for the rest of the run.
+                    MediaDiagnostics.record("playback", "sequential load failed");
+                    return;
                 }
+                final List<Song> loaded = allSongs;
+                handler.post(() -> {
+                    if (requestGeneration != radioGeneration || client != requestedClient
+                            || mode != Mode.SEQUENTIAL) return;
+                    sequenceQueueRevision++;
+                    sequenceQueue.clear();
+                    sequenceQueue.addAll(loaded);
+                    int index = findInSequence(currentSong);
+                    sequenceIndex = index >= 0 ? index : 0;
+                    updateMediaSession();
+                });
             });
         }
     }
@@ -675,6 +708,7 @@ public final class PlaybackService extends Service {
 
     private void prepareUrl(Song song, String url, boolean fallback) {
         releasePlayer();
+        foregroundActive = true; // a new media item re-arms the notification/ticker
         player = new ExoPlayer.Builder(this).build();
         player.setAudioAttributes(
                 new AudioAttributes.Builder()
@@ -724,6 +758,8 @@ public final class PlaybackService extends Service {
                     loading = false;
                     notifyPlayback();
                     notifyError("电台播放失败，可能是该电台暂时不可用");
+                    releasePlayer();
+                    foregroundActive = false;
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     return;
                 }
@@ -737,6 +773,8 @@ public final class PlaybackService extends Service {
                 loading = false;
                 notifyPlayback();
                 notifyError("原始无损流和兼容转码都无法播放，请检查服务器转码设置");
+                releasePlayer();
+                foregroundActive = false;
                 stopForeground(STOP_FOREGROUND_REMOVE);
             }
         });
@@ -747,6 +785,9 @@ public final class PlaybackService extends Service {
     }
 
     private void updateNotification() {
+        // Once a terminal error has taken the service out of the foreground, the periodic ticker
+        // must not call startForeground() again and resurrect the notification.
+        if (!foregroundActive) return;
         Song song = current();
         if (song == null) return;
         Intent openApp = new Intent(this, MainActivity.class);
@@ -762,7 +803,7 @@ public final class PlaybackService extends Service {
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_note)
                 .setContentTitle(song.title)
-                .setContentText(currentLyricText.isBlank() ? song.artist : currentLyricText)
+                .setContentText(Compat.isBlank(currentLyricText) ? song.artist : currentLyricText)
                 .setSubText(modeLabel())
                 .setContentIntent(content)
                 .setOngoing(isPlaying())
@@ -776,7 +817,13 @@ public final class PlaybackService extends Service {
                         .setMediaSession(mediaSession.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2))
                 .build();
-        startForeground(NOTIFICATION_ID, notification);
+        try {
+            startForeground(NOTIFICATION_ID, notification);
+            foregroundActive = true;
+        } catch (RuntimeException ignored) {
+            // e.g. ForegroundServiceStartNotAllowedException while backgrounded.
+            foregroundActive = false;
+        }
     }
 
     private Notification.Action action(String title, String action, int requestCode) {
@@ -827,7 +874,8 @@ public final class PlaybackService extends Service {
             LyricsDocument document = LyricsDocument.empty();
             try {
                 document = client.lyricsDocument(song);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
+                // Lyrics are optional: hostile server data must never crash playback.
             }
             if (document.isEmpty()) {
                 try {
@@ -1045,7 +1093,7 @@ public final class PlaybackService extends Service {
         List<Song> preferred = new ArrayList<>();
         List<Song> fallback = new ArrayList<>();
         for (Song candidate : candidates) {
-            if (candidate == null || candidate.id.isBlank()) continue;
+            if (candidate == null || Compat.isBlank(candidate.id)) continue;
             if (current != null && candidate.id.equals(current.id)) continue;
             fallback.add(candidate);
             if (!randomHistory.contains(candidate.id)) preferred.add(candidate);
@@ -1066,7 +1114,7 @@ public final class PlaybackService extends Service {
     private void rebuildRandomDeck(List<Song> allSongs, Song current) {
         randomDeck.clear();
         for (Song song : allSongs) {
-            if (song == null || song.id.isBlank()) continue;
+            if (song == null || Compat.isBlank(song.id)) continue;
             if (current != null && song.id.equals(current.id) && allSongs.size() > 1) continue;
             boolean exists = false;
             for (Song cached : randomDeck) {
@@ -1085,7 +1133,7 @@ public final class PlaybackService extends Service {
     }
 
     private void rememberRandomSong(Song song) {
-        if (song == null || song.id.isBlank()) return;
+        if (song == null || Compat.isBlank(song.id)) return;
         if (mode == Mode.SEQUENTIAL) return;
         randomHistory.remove(song.id);
         randomHistory.addLast(song.id);
@@ -1204,7 +1252,7 @@ public final class PlaybackService extends Service {
             playbackSpeed = Math.max(0.5f, Math.min(playbackSpeed, 2.5f));
             String raw = getSharedPreferences(PREFS_AUDIO, MODE_PRIVATE)
                     .getString(KEY_EQ_CUSTOM, "");
-            if (raw != null && !raw.isBlank()) {
+            if (raw != null && !Compat.isBlank(raw)) {
                 String[] parts = raw.split(",");
                 for (int i = 0; i < customEqualizerLevels.length && i < parts.length; i++) {
                     customEqualizerLevels[i] = Math.max(-10, Math.min(10, Integer.parseInt(parts[i].trim())));
@@ -1248,7 +1296,7 @@ public final class PlaybackService extends Service {
         if ("ogg".equalsIgnoreCase(song.suffix) || "opus".equalsIgnoreCase(song.suffix)) {
             return MimeTypes.AUDIO_OGG;
         }
-        return song.contentType == null || song.contentType.isBlank() ? null : song.contentType;
+        return song.contentType == null || Compat.isBlank(song.contentType) ? null : song.contentType;
     }
 
     private int safeInt(long value) {

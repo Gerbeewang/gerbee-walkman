@@ -221,7 +221,7 @@ public final class NowPlayingView extends LinearLayout {
         songId = song.id;
         title.setText(nonBlank(song.title, "未命名歌曲"));
         String artistName = nonBlank(song.artist, "未知音乐人");
-        artist.setText(song.album == null || song.album.isBlank() ? artistName : artistName + " · " + song.album);
+        artist.setText(song.album == null || Compat.isBlank(song.album) ? artistName : artistName + " · " + song.album);
         // The selected tab is deliberately preserved when the queue advances.
     }
 
@@ -360,7 +360,7 @@ public final class NowPlayingView extends LinearLayout {
     private int dp(float value) { return MusicTheme.dp(getContext(), value); }
 
     private static String nonBlank(String value, String fallback) {
-        return value == null || value.isBlank() ? fallback : value;
+        return value == null || Compat.isBlank(value) ? fallback : value;
     }
 
     private static String formatTime(int milliseconds) {

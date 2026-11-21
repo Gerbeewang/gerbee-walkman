@@ -87,7 +87,7 @@ final class MediaQueueProjection {
 
     private static boolean sameSong(Song first, Song second) {
         return first == second || (first != null && second != null
-                && first.id != null && !first.id.isBlank() && first.id.equals(second.id));
+                && first.id != null && !Compat.isBlank(first.id) && first.id.equals(second.id));
     }
 
     private static MediaSession.QueueItem item(Song song, long queueId) {
@@ -101,7 +101,7 @@ final class MediaQueueProjection {
     }
 
     private static String mediaId(Song song, long queueId) {
-        return song != null && song.id != null && !song.id.isBlank()
+        return song != null && song.id != null && !Compat.isBlank(song.id)
                 ? song.id : "gerbee:queue:" + queueId;
     }
 

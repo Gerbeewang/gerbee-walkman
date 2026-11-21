@@ -7,15 +7,51 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class FavoriteStore {
     private static final String PREFS = "gerbee_favorite_cache";
     private static final String KEY_SONGS = "songs";
+    private static final String KEY_SONGS_BACKUP = "songs_corrupt_backup";
     private static final String KEY_FOLDERS = "folders";
     private final SharedPreferences preferences;
+    /** Set when the persisted JSON is unreadable; blocks writes so data cannot be lost. */
+    private volatile boolean corrupt;
+    /** Snapshot of all favourite ids, rebuilt when the stored payload changes. */
+    private Set<String> favoriteIds;
+    /** Raw payload the cache was built from, used to detect external changes cheaply. */
+    private String cachedSongsRaw;
+    private String cachedFoldersRaw;
+
+    private void ensureCache() {
+        String songsRaw = preferences.getString(KEY_SONGS, "[]");
+        String foldersRaw = preferences.getString(KEY_FOLDERS, "[]");
+        if (favoriteIds != null && equal(songsRaw, cachedSongsRaw) && equal(foldersRaw, cachedFoldersRaw)) {
+            return;
+        }
+        Set<String> ids = new HashSet<>();
+        for (String id : snapshot().keySet()) ids.add(id);
+        for (FavoriteFolder folder : folders()) {
+            for (Song song : folder.songs) ids.add(song.id);
+        }
+        favoriteIds = ids;
+        cachedSongsRaw = songsRaw;
+        cachedFoldersRaw = foldersRaw;
+    }
+
+    private static boolean equal(String left, String right) {
+        return left == null ? right == null : left.equals(right);
+    }
+
+    private void invalidateCache() {
+        favoriteIds = null;
+        cachedSongsRaw = null;
+        cachedFoldersRaw = null;
+    }
 
     public static final class FavoriteFolder {
         public final String id;
@@ -35,17 +71,15 @@ public final class FavoriteStore {
 
     public boolean isFavorite(Song song) {
         if (song == null) return false;
-        if (song.starred || snapshot().containsKey(song.id)) return true;
-        for (FavoriteFolder folder : folders()) {
-            for (Song folderSong : folder.songs) {
-                if (song.id.equals(folderSong.id)) return true;
-            }
-        }
-        return false;
+        if (song.starred) return true;
+        // The cache is rebuilt only when the stored value or a write changes; re-parsing the whole
+        // JSON per row made rendering a favourite list O(n^2) on the main thread.
+        ensureCache();
+        return favoriteIds.contains(song.id);
     }
 
     public void put(Song song) {
-        if (song == null || song.id.isBlank()) return;
+        if (song == null || Compat.isBlank(song.id)) return;
         Map<String, Song> songs = snapshot();
         songs.put(song.id, song.withStarred(true));
         save(songs);
@@ -85,15 +119,16 @@ public final class FavoriteStore {
 
     public List<FavoriteFolder> folders() {
         List<FavoriteFolder> result = new ArrayList<>();
+        String raw = preferences.getString(KEY_FOLDERS, "[]");
+        if (raw == null) raw = "[]";
         try {
-            String raw = preferences.getString(KEY_FOLDERS, "[]");
             JSONArray values = new JSONArray(raw);
             for (int i = 0; i < values.length(); i++) {
                 JSONObject item = values.optJSONObject(i);
                 if (item == null) continue;
                 String id = item.optString("id");
                 String name = item.optString("name");
-                if (id.isBlank() || name.isBlank()) continue;
+                if (Compat.isBlank(id) || Compat.isBlank(name)) continue;
                 List<Song> songs = new ArrayList<>();
                 JSONArray songValues = item.optJSONArray("songs");
                 if (songValues != null) {
@@ -101,19 +136,21 @@ public final class FavoriteStore {
                         JSONObject songJson = songValues.optJSONObject(j);
                         if (songJson == null) continue;
                         Song song = Song.fromJson(songJson);
-                        if (!song.id.isBlank()) songs.add(song.withStarred(true));
+                        if (!Compat.isBlank(song.id)) songs.add(song.withStarred(true));
                     }
                 }
                 result.add(new FavoriteFolder(id, name, songs));
             }
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            corrupt = true;
+            preferences.edit().putString(KEY_FOLDERS + "_corrupt_backup", raw).apply();
         }
         return result;
     }
 
     public FavoriteFolder createFolder(String name) {
         String clean = name == null ? "" : name.trim();
-        if (clean.isBlank()) clean = "未命名收藏夹";
+        if (Compat.isBlank(clean)) clean = "未命名收藏夹";
         List<FavoriteFolder> folders = folders();
         FavoriteFolder folder = new FavoriteFolder(
                 "folder_" + System.currentTimeMillis() + "_" + folders.size(),
@@ -126,7 +163,7 @@ public final class FavoriteStore {
     }
 
     public void deleteFolder(String folderId) {
-        if (folderId == null || folderId.isBlank()) return;
+        if (folderId == null || Compat.isBlank(folderId)) return;
         List<FavoriteFolder> folders = folders();
         if (folders.removeIf(folder -> folder.id.equals(folderId))) saveFolders(folders);
     }
@@ -139,7 +176,7 @@ public final class FavoriteStore {
     }
 
     public void addToFolder(String folderId, Song song) {
-        if (folderId == null || folderId.isBlank() || song == null || song.id.isBlank()) return;
+        if (folderId == null || Compat.isBlank(folderId) || song == null || Compat.isBlank(song.id)) return;
         List<FavoriteFolder> folders = folders();
         boolean changed = false;
         for (FavoriteFolder folder : folders) {
@@ -170,16 +207,23 @@ public final class FavoriteStore {
 
     private Map<String, Song> snapshot() {
         Map<String, Song> result = new LinkedHashMap<>();
+        String raw = preferences.getString(KEY_SONGS, "[]");
+        if (raw == null) raw = "[]";
+        JSONArray values = null;
         try {
-            String raw = preferences.getString(KEY_SONGS, "[]");
-            JSONArray values = new JSONArray(raw);
-            for (int i = 0; i < values.length(); i++) {
-                JSONObject item = values.optJSONObject(i);
-                if (item == null) continue;
-                Song song = Song.fromJson(item);
-                if (!song.id.isBlank()) result.put(song.id, song.withStarred(true));
-            }
-        } catch (Exception ignored) {
+            values = new JSONArray(raw);
+        } catch (Exception error) {
+            // The stored JSON is damaged. Keep a copy of the original text and stop writing so the
+            // cache is never silently replaced by an empty list (which would lose every favourite).
+            corrupt = true;
+            preferences.edit().putString(KEY_SONGS_BACKUP, raw).apply();
+            return result;
+        }
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject item = values.optJSONObject(i);
+            if (item == null) continue;
+            Song song = Song.fromJson(item);
+            if (song != null && !Compat.isBlank(song.id)) result.put(song.id, song.withStarred(true));
         }
         return result;
     }
@@ -192,13 +236,22 @@ public final class FavoriteStore {
         return result;
     }
 
+    /** True when the persisted favourite list could not be parsed and writes are blocked. */
+    public boolean isCorrupt() {
+        snapshot();
+        return corrupt;
+    }
+
     private void save(Map<String, Song> songs) {
+        if (corrupt) return; // never overwrite a damaged cache before the user reviews the backup
         JSONArray values = new JSONArray();
         for (Song song : songs.values()) values.put(song.toJson());
         preferences.edit().putString(KEY_SONGS, values.toString()).apply();
+        invalidateCache();
     }
 
     private void saveFolders(List<FavoriteFolder> folders) {
+        if (corrupt) return;
         JSONArray values = new JSONArray();
         try {
             for (FavoriteFolder folder : folders) {
@@ -214,5 +267,6 @@ public final class FavoriteStore {
             throw new IllegalStateException(error);
         }
         preferences.edit().putString(KEY_FOLDERS, values.toString()).apply();
+        invalidateCache();
     }
 }

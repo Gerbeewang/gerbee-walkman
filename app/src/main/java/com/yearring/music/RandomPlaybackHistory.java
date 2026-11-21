@@ -21,7 +21,7 @@ final class RandomPlaybackHistory {
     }
 
     void record(Song song) {
-        if (song == null || song.id.isBlank()) return;
+        if (song == null || Compat.isBlank(song.id)) return;
         if (cursor >= 0 && songs.get(cursor).id.equals(song.id)) {
             // Restoring/retrying the current song must retain the forward history.
             songs.set(cursor, song);

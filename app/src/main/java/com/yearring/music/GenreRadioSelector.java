@@ -15,10 +15,10 @@ import java.util.regex.Pattern;
 
 /** Conservative metadata matching. A missing or unrelated tag never means "any song". */
 final class GenreRadioSelector {
-    private static final Set<String> GENERIC = Set.of(
+    private static final Set<String> GENERIC = Compat.setOf(
             "pop", "rock", "folk", "jazz", "classical", "electronic", "hip hop", "r&b",
             "blues", "country", "metal", "dance", "soul", "reggae", "punk");
-    private static final Set<String> UNKNOWN = Set.of(
+    private static final Set<String> UNKNOWN = Compat.setOf(
             "", "unknown", "other", "others", "none", "null", "n/a", "na", "unclassified",
             "未知", "未知风格", "其它", "其他", "未分类", "无", "音乐", "music",
             "华语", "国语", "粤语", "中文", "英文", "英语", "欧美", "日韩", "日语", "韩语",
@@ -138,7 +138,7 @@ final class GenreRadioSelector {
         LinkedHashMap<String, Song> matches = new LinkedHashMap<>();
         if (required.isEmpty() || library == null) return new ArrayList<>();
         for (Song song : library) {
-            if (song == null || song.id == null || song.id.isBlank()) continue;
+            if (song == null || song.id == null || Compat.isBlank(song.id)) continue;
             if (overlap(required, cachedTags.computeIfAbsent(song, GenreRadioSelector::tags)) > 0)
                 matches.putIfAbsent(song.id, song);
         }

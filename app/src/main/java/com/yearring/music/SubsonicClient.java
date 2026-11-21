@@ -33,6 +33,11 @@ public final class SubsonicClient {
 
     private static final String API_VERSION = "1.16.1";
     private static final String CLIENT_NAME = "GerbeeWalkman";
+    private static final int ALBUM_PAGE_SIZE = 500;
+    private static final int ALBUM_PAGE_LIMIT = 200;
+    private static final int ALBUM_TOTAL_LIMIT = 50000;
+    /** Hard cap for any JSON control response; a Subsonic reply is normally a few KB. */
+    private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
     private final ServerConfig config;
     private final SecureRandom random = new SecureRandom();
 
@@ -41,21 +46,21 @@ public final class SubsonicClient {
     }
 
     public void ping() throws Exception {
-        request("ping", Map.of());
+        request("ping", Compat.mapOf());
     }
 
     public ScanStatus startScan() throws Exception {
-        JSONObject response = request("startScan", Map.of());
+        JSONObject response = request("startScan", Compat.mapOf());
         return scanStatus(response);
     }
 
     public ScanStatus getScanStatus() throws Exception {
-        return scanStatus(request("getScanStatus", Map.of()));
+        return scanStatus(request("getScanStatus", Compat.mapOf()));
     }
 
     public Song song(String id) throws Exception {
-        if (id == null || id.isBlank()) throw new IllegalArgumentException("歌曲 ID 不能为空");
-        JSONObject value = request("getSong", Map.of("id", id)).optJSONObject("song");
+        if (id == null || Compat.isBlank(id)) throw new IllegalArgumentException("歌曲 ID 不能为空");
+        JSONObject value = request("getSong", Compat.mapOf("id", id)).optJSONObject("song");
         if (value == null) throw new IllegalStateException("服务器没有返回歌曲元数据");
         Song song = Song.fromJson(value);
         if (!id.equals(song.id)) throw new IllegalStateException("服务器返回的歌曲 ID 不匹配");
@@ -67,19 +72,19 @@ public final class SubsonicClient {
         params.put("size", String.valueOf(Math.min(size, 100)));
         if (fromYear != null) params.put("fromYear", String.valueOf(fromYear));
         if (toYear != null) params.put("toYear", String.valueOf(toYear));
-        if (genre != null && !genre.isBlank()) params.put("genre", genre);
+        if (genre != null && !Compat.isBlank(genre)) params.put("genre", genre);
         JSONObject response = request("getRandomSongs", params);
         return songs(response.optJSONObject("randomSongs"), "song");
     }
 
     public List<Song> starredSongs() throws Exception {
-        JSONObject response = request("getStarred2", Map.of());
+        JSONObject response = request("getStarred2", Compat.mapOf());
         return songs(response.optJSONObject("starred2"), "song");
     }
 
     public List<Song> search(String query) throws Exception {
         String clean = query == null ? "" : query.trim();
-        if (clean.isBlank()) return List.of();
+        if (Compat.isBlank(clean)) return Compat.listOf();
         List<Song> result = new ArrayList<>();
         LinkedHashSet<String> seen = new LinkedHashSet<>();
         addSongs(result, seen, searchByMethod("search3", "searchResult3", clean));
@@ -94,7 +99,7 @@ public final class SubsonicClient {
 
     private List<LibraryItem> artists(String musicFolderId) throws Exception {
         Map<String, String> params = new LinkedHashMap<>();
-        if (musicFolderId != null && !musicFolderId.isBlank()) params.put("musicFolderId", musicFolderId);
+        if (musicFolderId != null && !Compat.isBlank(musicFolderId)) params.put("musicFolderId", musicFolderId);
         JSONObject response = request("getArtists", params);
         JSONObject artists = response.optJSONObject("artists");
         List<LibraryItem> result = new ArrayList<>();
@@ -121,7 +126,7 @@ public final class SubsonicClient {
     }
 
     public List<LibraryItem> musicFolders() throws Exception {
-        JSONObject response = request("getMusicFolders", Map.of());
+        JSONObject response = request("getMusicFolders", Compat.mapOf());
         JSONObject folders = response.optJSONObject("musicFolders");
         List<LibraryItem> result = new ArrayList<>();
         if (folders == null) return result;
@@ -141,7 +146,7 @@ public final class SubsonicClient {
     }
 
     public List<LibraryItem> artistAlbums(String artistId) throws Exception {
-        JSONObject artist = request("getArtist", Map.of("id", artistId)).optJSONObject("artist");
+        JSONObject artist = request("getArtist", Compat.mapOf("id", artistId)).optJSONObject("artist");
         return albumItems(artist == null ? null : artist.optJSONArray("album"));
     }
 
@@ -154,7 +159,7 @@ public final class SubsonicClient {
         params.put("type", "alphabeticalByArtist");
         params.put("offset", String.valueOf(offset));
         params.put("size", String.valueOf(Math.min(size, 500)));
-        if (musicFolderId != null && !musicFolderId.isBlank()) params.put("musicFolderId", musicFolderId);
+        if (musicFolderId != null && !Compat.isBlank(musicFolderId)) params.put("musicFolderId", musicFolderId);
         JSONObject response = request("getAlbumList2", params);
         JSONObject list = response.optJSONObject("albumList2");
         return albumItems(list == null ? null : list.optJSONArray("album"));
@@ -163,11 +168,18 @@ public final class SubsonicClient {
     public List<LibraryItem> allAlbums() throws Exception {
         List<LibraryItem> result = new ArrayList<>();
         int offset = 0;
+        int pages = 0;
         while (true) {
-            List<LibraryItem> page = albums(offset, 500);
+            List<LibraryItem> page = albums(offset, ALBUM_PAGE_SIZE);
             result.addAll(page);
-            if (page.size() < 500) return result;
+            pages++;
+            // A hostile or broken server can ignore the offset and return a full page forever.
+            // Bound the total work instead of trusting "a short page means the end".
+            if (page.size() < ALBUM_PAGE_SIZE) return result;
+            if (pages >= ALBUM_PAGE_LIMIT || result.size() >= ALBUM_TOTAL_LIMIT) return result;
+            int previous = offset;
             offset += page.size();
+            if (offset <= previous) return result;
         }
     }
 
@@ -231,12 +243,12 @@ public final class SubsonicClient {
     }
 
     public List<Song> albumSongs(String albumId) throws Exception {
-        JSONObject album = request("getAlbum", Map.of("id", albumId)).optJSONObject("album");
+        JSONObject album = request("getAlbum", Compat.mapOf("id", albumId)).optJSONObject("album");
         return songs(album, "song");
     }
 
     public List<LibraryItem> playlists() throws Exception {
-        JSONObject response = request("getPlaylists", Map.of());
+        JSONObject response = request("getPlaylists", Compat.mapOf());
         JSONObject playlists = response.optJSONObject("playlists");
         List<LibraryItem> result = new ArrayList<>();
         if (playlists == null) return result;
@@ -256,12 +268,12 @@ public final class SubsonicClient {
     }
 
     public List<Song> playlistSongs(String playlistId) throws Exception {
-        JSONObject playlist = request("getPlaylist", Map.of("id", playlistId)).optJSONObject("playlist");
+        JSONObject playlist = request("getPlaylist", Compat.mapOf("id", playlistId)).optJSONObject("playlist");
         return songs(playlist, "entry");
     }
 
     public void setStarred(String songId, boolean starred) throws Exception {
-        request(starred ? "star" : "unstar", Map.of("id", songId));
+        request(starred ? "star" : "unstar", Compat.mapOf("id", songId));
     }
 
     public String lyrics(Song song) throws Exception {
@@ -273,7 +285,7 @@ public final class SubsonicClient {
 
     public LyricsDocument lyricsDocument(Song song) throws Exception {
         try {
-            JSONObject response = request("getLyricsBySongId", Map.of("id", song.id));
+            JSONObject response = request("getLyricsBySongId", Compat.mapOf("id", song.id));
             JSONObject list = response.optJSONObject("lyricsList");
             if (list != null) {
                 JSONArray tracks = asArray(list, "structuredLyrics");
@@ -294,11 +306,11 @@ public final class SubsonicClient {
                                 Object lineValue = lines.opt(i);
                                 if (lineValue instanceof JSONObject line) {
                                     String value = line.optString("value");
-                                    if (!value.isBlank()) {
+                                    if (!Compat.isBlank(value)) {
                                         parsed.add(new LyricsDocument.Line(line.optLong("start"), value));
                                     }
                                 } else if (lineValue instanceof String line) {
-                                    if (!line.isBlank()) parsed.add(new LyricsDocument.Line(i * 4000L, line));
+                                    if (!Compat.isBlank(line)) parsed.add(new LyricsDocument.Line(i * 4000L, line));
                                 }
                             }
                             if (!parsed.isEmpty()) {
@@ -311,7 +323,7 @@ public final class SubsonicClient {
         } catch (Exception ignored) {
             // Older servers use the legacy artist/title endpoint below.
         }
-        JSONObject response = request("getLyrics", Map.of("artist", song.artist, "title", song.title));
+        JSONObject response = request("getLyrics", Compat.mapOf("artist", song.artist, "title", song.title));
         JSONObject lyrics = response.optJSONObject("lyrics");
         return lyrics == null
                 ? LyricsDocument.empty()
@@ -319,7 +331,7 @@ public final class SubsonicClient {
     }
 
     public String streamUrl(Song song) {
-        return url("stream", Map.of(
+        return url("stream", Compat.mapOf(
                 "id", song.id,
                 "format", "raw",
                 "estimateContentLength", "true"
@@ -327,7 +339,7 @@ public final class SubsonicClient {
     }
 
     public String compatibleStreamUrl(Song song) {
-        return url("stream", Map.of(
+        return url("stream", Compat.mapOf(
                 "id", song.id,
                 "format", "mp3",
                 "maxBitRate", "320",
@@ -340,14 +352,14 @@ public final class SubsonicClient {
     }
 
     public String coverUrl(String coverArt, int size) {
-        if (coverArt == null || coverArt.isBlank()) return "";
-        return url("getCoverArt", Map.of("id", coverArt, "size", String.valueOf(size)));
+        if (coverArt == null || Compat.isBlank(coverArt)) return "";
+        return url("getCoverArt", Compat.mapOf("id", coverArt, "size", String.valueOf(size)));
     }
 
     public void scrobble(String songId, boolean submission) {
         new Thread(() -> {
             try {
-                request("scrobble", Map.of(
+                request("scrobble", Compat.mapOf(
                         "id", songId,
                         "submission", String.valueOf(submission)
                 ));
@@ -360,28 +372,64 @@ public final class SubsonicClient {
         HttpURLConnection connection = (HttpURLConnection) new URL(url(method, params)).openConnection();
         connection.setConnectTimeout(12000);
         connection.setReadTimeout(20000);
+        connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("User-Agent", CLIENT_NAME + "/1.0");
         int status = connection.getResponseCode();
+        if (status >= 300 && status < 400) {
+            // Following a redirect turns the configured server into an open proxy (e.g. to localhost).
+            connection.disconnect();
+            throw new IllegalStateException("服务器返回了重定向，已拒绝跟随");
+        }
         InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-        if (stream == null) throw new IllegalStateException("服务器没有返回内容");
-        StringBuilder body = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) body.append(line);
+        if (stream == null) {
+            connection.disconnect();
+            throw new IllegalStateException("服务器没有返回内容");
+        }
+        String body;
+        try (InputStream input = stream) {
+            body = readLimited(input, MAX_RESPONSE_BYTES);
         } finally {
             connection.disconnect();
         }
-        JSONObject root = new JSONObject(body.toString()).optJSONObject("subsonic-response");
+        if (body == null) throw new IllegalStateException("服务器响应过大");
+        JSONObject root = new JSONObject(body).optJSONObject("subsonic-response");
         if (root == null) throw new IllegalStateException("服务器响应格式无法识别");
         if (!"ok".equalsIgnoreCase(root.optString("status"))) {
             JSONObject error = root.optJSONObject("error");
-            throw new IllegalStateException(error == null ? "服务器请求失败" : error.optString("message", "服务器请求失败"));
+            throw new ServerError(error == null ? 0 : error.optInt("code", 0));
         }
         return root;
     }
 
+    /** Reads at most {@code limit} bytes; returns null when the body exceeds the limit. */
+    private static String readLimited(InputStream input, int limit) throws Exception {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            if (out.size() + read > limit) return null;
+            out.write(buffer, 0, read);
+        }
+        return out.toString("UTF-8");
+    }
+
+    /**
+     * A server-side error. The message from the server is never shown verbatim: it is attacker
+     * controlled and could be used to spoof UI text (phishing).
+     */
+    public static final class ServerError extends Exception {
+        public final int code;
+
+        ServerError(int code) {
+            super("服务器请求失败（错误码 " + code + "）");
+            this.code = code;
+        }
+    }
+
     private String url(String method, Map<String, String> params) {
+        // config.baseUrl is already normalized (no trailing slash, no query/fragment), so building
+        // the path by hand keeps "/rest/<method>.view" out of a query or fragment.
         Uri.Builder builder = Uri.parse(config.baseUrl + "/rest/" + method + ".view").buildUpon()
                 .appendQueryParameter("v", API_VERSION)
                 .appendQueryParameter("c", CLIENT_NAME)

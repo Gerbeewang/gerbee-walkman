@@ -24,7 +24,7 @@ public final class LyricsDocument {
     }
 
     public static LyricsDocument empty() {
-        return new LyricsDocument(List.of(), false);
+        return new LyricsDocument(Compat.listOf(), false);
     }
 
     public boolean isEmpty() {

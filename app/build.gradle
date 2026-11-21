@@ -18,8 +18,8 @@ android {
         applicationId "com.yearring.music"
         minSdk 26
         targetSdk 35
-        versionCode 14
-        versionName "1.5.2"
+        versionCode 15
+        versionName "2.0"
     }
 
     buildFeatures {
@@ -39,10 +39,17 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
+            } else {
+                // Fail loudly instead of silently producing an unsigned "release" APK that cannot
+                // be installed over an existing version.
+                throw new GradleException(
+                        "缺少 keystore.properties，无法构建已签名的 release 包。"
+                                + " 请参考 keystore.properties.example 配置签名。")
             }
         }
     }
@@ -50,6 +57,14 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        // A call to an API newer than minSdk crashes with NoSuchMethodError on older devices.
+        // Keep it fatal so a regression cannot ship.
+        fatal 'NewApi', 'InlinedApi'
+        checkReleaseBuilds true
+        abortOnError true
     }
 
     testOptions {

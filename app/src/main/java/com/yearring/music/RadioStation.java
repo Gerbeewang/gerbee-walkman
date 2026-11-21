@@ -7,7 +7,7 @@ public final class RadioStation {
     public final String coverUrl;
 
     public RadioStation(String name, String subtitle, String streamUrl, String coverUrl) {
-        this.name = name == null || name.isBlank() ? "未命名电台" : name.trim();
+        this.name = name == null || Compat.isBlank(name) ? "未命名电台" : name.trim();
         this.subtitle = subtitle == null ? "" : subtitle.trim();
         this.streamUrl = streamUrl == null ? "" : streamUrl.trim();
         this.coverUrl = coverUrl == null ? "" : coverUrl.trim();
