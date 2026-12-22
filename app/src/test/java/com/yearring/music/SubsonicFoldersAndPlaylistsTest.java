@@ -187,7 +187,98 @@ public class SubsonicFoldersAndPlaylistsTest {
     }
 
     @Test
-    public void navidromeSimulatedArtistAlbumPathsNeverCreateFakeArtistFolders() throws Exception {
+    public void navidromeWithoutReportRealPathAutoHydratesSecondLevelFoldersAndFlattensSongs() throws Exception {
+        List<String> calls = new ArrayList<>();
+        server = new LoopbackSubsonicServer(uri -> {
+            calls.add(uri);
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                // Default Navidrome with ReportRealPath=false sends simulated Artist/Album paths in Subsonic search3:
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"n1\",\"title\":\"千里之外\",\"artist\":\"周杰伦 / 费玉清\","
+                        + "\"displayAlbumArtist\":\"周杰伦\",\"album\":\"依然范特西\","
+                        + "\"path\":\"周杰伦/依然范特西/05 - 千里之外.flac\"},"
+                        + "{\"id\":\"n2\",\"title\":\"晴天\",\"artist\":\"周杰伦\","
+                        + "\"displayAlbumArtist\":\"周杰伦\",\"album\":\"叶惠美\","
+                        + "\"path\":\"周杰伦/叶惠美/03 - 晴天.flac\"},"
+                        + "{\"id\":\"n3\",\"title\":\"海阔天空\",\"artist\":\"Beyond\",\"album\":\"乐与怒\","
+                        + "\"path\":\"Beyond/乐与怒/01 - 海阔天空.flac\"}"
+                        + "]}}}";
+            }
+            if (uri.equals("/auth/login")) {
+                return "{\"id\":\"u1\",\"username\":\"u\",\"token\":\"nd-jwt-token\"}";
+            }
+            if (uri.startsWith("/api/song")) {
+                // Navidrome native GET /api/song always returns real disk paths inside Music Library (/music):
+                return "["
+                        + "{\"id\":\"n1\",\"path\":\"我的华语歌单/周杰伦/05 - 千里之外.flac\"},"
+                        + "{\"id\":\"n2\",\"path\":\"我的华语歌单/03 - 晴天.flac\"},"
+                        + "{\"id\":\"n3\",\"path\":\"粤语经典歌单/Beyond/01 - 海阔天空.flac\"}"
+                        + "]";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView secondLevel = client.browseRootFolders();
+        assertEquals("No Report Real Path warning should be needed when native /api/song succeeds",
+                "", secondLevel.hint);
+        assertEquals("Must skip outer Music Library and directly list second-level folders",
+                2, secondLevel.folders.size());
+        assertEquals("我的华语歌单", secondLevel.folders.get(0).title);
+        assertEquals("2 首歌", secondLevel.folders.get(0).subtitle);
+        assertEquals("粤语经典歌单", secondLevel.folders.get(1).title);
+        assertEquals("1 首歌", secondLevel.folders.get(1).subtitle);
+
+        SubsonicClient.FolderView chineseSongs = client.openFolderEntry(secondLevel.folders.get(0));
+        assertTrue("Songs inside second-level folder must be completely flat", chineseSongs.folders.isEmpty());
+        assertEquals(2, chineseSongs.songs.size());
+        assertEquals("晴天", chineseSongs.songs.get(0).title);
+        assertEquals("千里之外", chineseSongs.songs.get(1).title);
+
+        // Second browseRootFolders() call must reuse cached JWT without logging in a second time:
+        client.browseRootFolders();
+        long loginCount = calls.stream().filter("/auth/login"::equals).count();
+        assertEquals(1L, loginCount);
+    }
+
+    @Test
+    public void singleOuterWrapperInRelativePathsUnwrapsDirectlyToSecondLevelFolders() throws Exception {
+        server = new LoopbackSubsonicServer(uri -> {
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"r1\",\"title\":\"一路向北\",\"artist\":\"周杰伦\",\"album\":\"J III\",\"path\":\"总音乐目录/车载歌单/周杰伦/一路向北.mp3\"},"
+                        + "{\"id\":\"r2\",\"title\":\"Yellow\",\"artist\":\"Coldplay\",\"album\":\"Parachutes\",\"path\":\"总音乐目录/欧美歌单/Yellow.mp3\"}"
+                        + "]}}}";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView folders = client.browseRootFolders();
+        assertEquals(2, folders.folders.size());
+        assertEquals("车载歌单", folders.folders.get(0).title);
+        assertEquals("欧美歌单", folders.folders.get(1).title);
+
+        SubsonicClient.FolderView carSongs = client.openFolderEntry(folders.folders.get(0));
+        assertTrue(carSongs.folders.isEmpty());
+        assertEquals(1, carSongs.songs.size());
+        assertEquals("一路向北", carSongs.songs.get(0).title);
+    }
+
+    @Test
+    public void navidromeSimulatedArtistAlbumPathsNeverCreateFakeArtistFoldersWhenNativeApiUnavailable() throws Exception {
         server = new LoopbackSubsonicServer(uri -> {
             if (uri.contains("/getMusicFolders.view")) {
                 return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
@@ -203,13 +294,16 @@ public class SubsonicFoldersAndPlaylistsTest {
                         + "\"path\":\"Compilations/2025精选/01 - 合集金曲.mp3\"}"
                         + "]}}}";
             }
+            if (uri.equals("/auth/login")) {
+                return "{}";
+            }
             return "{\"subsonic-response\":{\"status\":\"ok\"}}";
         });
 
         SubsonicClient client = new SubsonicClient(
                 new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
         SubsonicClient.FolderView root = client.browseRootFolders();
-        assertEquals("Must show only the 1 configured root library, never fake artist folders",
+        assertEquals("Must never create fake artist folders when native API is unavailable",
                 1, root.folders.size());
         assertEquals("Music Library", root.folders.get(0).title);
         assertTrue(root.hint.contains("Report Real Path"));

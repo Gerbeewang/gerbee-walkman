@@ -6,14 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-3.1.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-3.1.0.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-3.1.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-3.1.1.sha256.txt` 核对文件 SHA-256 校验值。
 - **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`3.1.0`（versionCode 21）
+- 版本：`3.1.1`（versionCode 22）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -29,6 +29,11 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
 - 深色、浅色、跟随系统与**自定义图片外观**（支持从相册上传背景图、深浅毛玻璃色调与实时遮罩浓度调节）
 - 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 3.1.1：自动穿透一级总目录直达二级分类文件夹并平铺歌曲
+
+- **自动跳过最外层一级总目录，直达二级文件夹**：点开「音乐文件夹」不再停留在最外层的单一总目录（如 `Music Library`），而是自动穿透外层总目录、直接列出里面的全部**二级分类文件夹**；点击任意二级文件夹后，将该文件夹下的全部歌曲**直接平铺展开**。
+- **Navidrome 免配置自动读取真实目录**：针对默认未开启 `Report Real Path` 的 Navidrome 服务器，客户端通过只读接口自动读取真实目录层级，无需再去 Navidrome 网页后台手动调整播放器设置。
 
 ## 3.1.0：纯净只读服务器歌单与根文件夹平铺浏览
 

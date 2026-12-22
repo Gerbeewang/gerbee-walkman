@@ -164,6 +164,11 @@ public final class Song {
                 value, suffix, contentType, created, genres, path, albumArtist);
     }
 
+    public Song withPath(String realPath) {
+        return new Song(id, title, artist, album, coverArt, genre, year, duration,
+                starred, suffix, contentType, created, genres, realPath, albumArtist);
+    }
+
     public JSONObject toJson() {
         try {
             JSONObject value = new JSONObject();

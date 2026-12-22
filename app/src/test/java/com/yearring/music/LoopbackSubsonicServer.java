@@ -27,7 +27,18 @@ final class LoopbackSubsonicServer implements AutoCloseable {
                     String line = input.readLine();
                     if (line == null) continue;
                     String uri = line.split(" ", 3)[1];
-                    while ((line = input.readLine()) != null && !line.isEmpty()) { }
+                    int contentLength = 0;
+                    while ((line = input.readLine()) != null && !line.isEmpty()) {
+                        if (line.regionMatches(true, 0, "Content-Length:", 0, 15)) {
+                            contentLength = Integer.parseInt(line.substring(15).trim());
+                        }
+                    }
+                    int remaining = contentLength;
+                    while (remaining > 0) {
+                        int skipped = input.read();
+                        if (skipped < 0) break;
+                        remaining--;
+                    }
                     byte[] body = respond.apply(uri).getBytes(StandardCharsets.UTF_8);
                     OutputStream output = socket.getOutputStream();
                     output.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n"

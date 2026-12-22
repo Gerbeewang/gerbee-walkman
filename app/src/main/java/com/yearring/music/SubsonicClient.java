@@ -6,6 +6,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -137,6 +138,7 @@ public final class SubsonicClient {
     private final ServerConfig config;
     private final SecureRandom random = new SecureRandom();
     private volatile String lastServerType = "";
+    private volatile String navidromeJwt = "";
 
     public SubsonicClient(ServerConfig config) {
         this.config = config;
@@ -279,7 +281,6 @@ public final class SubsonicClient {
         }
 
         String singleRootId = roots.isEmpty() ? null : roots.get(0).id;
-        String singleRootName = roots.isEmpty() ? "" : roots.get(0).title;
 
         List<Song> viaSearch = Compat.listOf();
         try {
@@ -288,8 +289,16 @@ public final class SubsonicClient {
         }
 
         if (!viaSearch.isEmpty()) {
-            if (hasRealDiskPaths(viaSearch)) {
-                PathFolderNode tree = buildPathTree(viaSearch, singleRootName);
+            boolean realPathsKnown = hasRealDiskPaths(viaSearch);
+            if (!realPathsKnown && isNavidrome && !config.apiKey) {
+                List<Song> hydrated = hydrateNavidromeRealPaths(viaSearch);
+                if (hydrated != null) {
+                    viaSearch = hydrated;
+                    realPathsKnown = true;
+                }
+            }
+            if (realPathsKnown) {
+                PathFolderNode tree = buildPathTree(viaSearch);
                 if (!tree.subfolders().isEmpty()) {
                     return rootFolderViewFromPathNode(tree, "音乐文件夹", "");
                 }
@@ -301,7 +310,7 @@ public final class SubsonicClient {
                 }
             }
             String hint = "";
-            if (isNavidrome && !hasRealDiskPaths(viaSearch)) {
+            if (isNavidrome && !realPathsKnown) {
                 hint = "提示：当前 Navidrome 仅配置了 1 个总目录，且默认隐藏了硬盘子文件夹路径。"
                         + "若要显示服务器根目录下的各个分类文件夹，请在 Navidrome 网页端「设置 → 播放器」找到 GerbeeWalkman 开启「报告真实路径（Report Real Path）」，"
                         + "或在 Navidrome「设置 → 媒体库」分别添加各个根目录。";
@@ -317,8 +326,16 @@ public final class SubsonicClient {
         }
 
         List<Song> fallbackSongs = Compat.isNotBlank(singleRootId) ? songsInMusicFolder(singleRootId) : allSongs();
-        if (hasRealDiskPaths(fallbackSongs)) {
-            PathFolderNode tree = buildPathTree(fallbackSongs, singleRootName);
+        boolean fallbackRealPaths = hasRealDiskPaths(fallbackSongs);
+        if (!fallbackRealPaths && isNavidrome && !config.apiKey && !fallbackSongs.isEmpty()) {
+            List<Song> hydrated = hydrateNavidromeRealPaths(fallbackSongs);
+            if (hydrated != null) {
+                fallbackSongs = hydrated;
+                fallbackRealPaths = true;
+            }
+        }
+        if (fallbackRealPaths) {
+            PathFolderNode tree = buildPathTree(fallbackSongs);
             if (!tree.subfolders().isEmpty()) {
                 return rootFolderViewFromPathNode(tree, "音乐文件夹", "");
             }
@@ -547,18 +564,10 @@ public final class SubsonicClient {
     }
 
     static PathFolderNode buildPathTree(List<Song> songs) {
-        return buildPathTree(songs, "");
-    }
-
-    static PathFolderNode buildPathTree(List<Song> songs, String configuredRootName) {
         PathFolderNode root = new PathFolderNode("音乐文件夹");
         if (songs == null) return root;
-        boolean hasAbsolutePaths = false;
         for (Song song : songs) {
             if (song == null || Compat.isBlank(song.id)) continue;
-            if (isAbsoluteDiskPath(song.path)) {
-                hasAbsolutePaths = true;
-            }
             List<String> dirParts = extractDirectoryParts(song.path);
             if (dirParts.isEmpty()) {
                 root.songs.add(song);
@@ -570,21 +579,194 @@ public final class SubsonicClient {
             }
             cursor.songs.add(song);
         }
-        // Only unwrap shared OS mount prefixes (such as "/volume1/music/") when paths are absolute.
-        // Relative paths already start at the server's root folder name and must not be unwrapped
-        // into inner subdirectories.
-        if (hasAbsolutePaths) {
-            while (root.songs.isEmpty()
-                    && root.subfolders().size() == 1
-                    && !root.subfolders().get(0).subfolders().isEmpty()) {
-                root = root.subfolders().get(0);
-                if (Compat.isNotBlank(configuredRootName)
-                        && root.name.equalsIgnoreCase(configuredRootName.trim())) {
-                    break;
-                }
-            }
+        // Always skip any single outer root directory wrapper (such as "/volume1/music/", "/music/",
+        // or a single top-level library directory) so the view directly lists the second-level
+        // categorized folders.
+        while (root.songs.isEmpty()
+                && root.subfolders().size() == 1
+                && !root.subfolders().get(0).subfolders().isEmpty()) {
+            root = root.subfolders().get(0);
         }
         return root;
+    }
+
+    /**
+     * Read-only hydration of real disk relative paths from Navidrome's native {@code GET /api/song}
+     * endpoint when Subsonic {@code ReportRealPath} is off on the server. Never modifies server state.
+     */
+    private List<Song> hydrateNavidromeRealPaths(List<Song> songs) {
+        if (songs == null || songs.isEmpty()) return null;
+        try {
+            Map<String, String> realPaths = fetchNavidromeNativeSongPaths();
+            if (realPaths.isEmpty()) return null;
+            List<Song> updated = new ArrayList<>(songs.size());
+            int matched = 0;
+            for (Song song : songs) {
+                String realPath = realPaths.get(song.id);
+                if (Compat.isNotBlank(realPath)) {
+                    updated.add(song.withPath(realPath));
+                    matched++;
+                } else {
+                    updated.add(song);
+                }
+            }
+            return matched > 0 ? updated : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Map<String, String> fetchNavidromeNativeSongPaths() throws Exception {
+        String token = navidromeJwt;
+        if (Compat.isBlank(token)) {
+            token = navidromeLogin();
+        }
+        if (Compat.isBlank(token)) {
+            return Compat.mapOf();
+        }
+        Map<String, String> pathsById = new LinkedHashMap<>();
+        int offset = 0;
+        int pages = 0;
+        boolean retriedAuth = false;
+        while (pages < SONG_PAGE_LIMIT) {
+            NavidromePageResult page = requestNavidromeSongPage(token, offset, offset + SONG_PAGE_SIZE);
+            if (page.unauthorized) {
+                if (retriedAuth) {
+                    navidromeJwt = "";
+                    return Compat.mapOf();
+                }
+                retriedAuth = true;
+                navidromeJwt = "";
+                token = navidromeLogin();
+                if (Compat.isBlank(token)) return Compat.mapOf();
+                continue;
+            }
+            JSONArray arr = page.items;
+            if (arr == null || arr.length() == 0) {
+                break;
+            }
+            int before = pathsById.size();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.optJSONObject(i);
+                if (item == null) continue;
+                String id = jsonText(item, "id", "");
+                String path = jsonText(item, "path", "");
+                if (Compat.isNotBlank(id) && Compat.isNotBlank(path)) {
+                    pathsById.put(id, path);
+                }
+            }
+            pages++;
+            if (arr.length() < SONG_PAGE_SIZE || (pathsById.size() == before && offset > 0)) {
+                break;
+            }
+            offset += arr.length();
+        }
+        return pathsById;
+    }
+
+    private String navidromeLogin() throws Exception {
+        if (config.apiKey || Compat.isBlank(config.username) || Compat.isBlank(config.secret)) {
+            return "";
+        }
+        HttpURLConnection conn = (HttpURLConnection) new URL(config.baseUrl + "/auth/login").openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("POST");
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("User-Agent", CLIENT_NAME + "/1.0");
+
+        JSONObject payload = new JSONObject();
+        payload.put("username", config.username);
+        payload.put("password", config.secret);
+        byte[] outBytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        conn.setFixedLengthStreamingMode(outBytes.length);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(outBytes);
+        }
+
+        int status = conn.getResponseCode();
+        if (status < 200 || status >= 300) {
+            conn.disconnect();
+            return "";
+        }
+        InputStream stream = conn.getInputStream();
+        if (stream == null) {
+            conn.disconnect();
+            return "";
+        }
+        String body;
+        try (InputStream in = stream) {
+            body = readLimited(in, MAX_RESPONSE_BYTES);
+        } finally {
+            conn.disconnect();
+        }
+        if (Compat.isBlank(body)) return "";
+        JSONObject json = new JSONObject(body);
+        String token = jsonText(json, "token", "");
+        if (Compat.isNotBlank(token)) {
+            navidromeJwt = token;
+        }
+        return token;
+    }
+
+    private static final class NavidromePageResult {
+        final boolean unauthorized;
+        final JSONArray items;
+
+        NavidromePageResult(boolean unauthorized, JSONArray items) {
+            this.unauthorized = unauthorized;
+            this.items = items;
+        }
+    }
+
+    private NavidromePageResult requestNavidromeSongPage(String token, int start, int end) throws Exception {
+        String pageUrl = Uri.parse(config.baseUrl + "/api/song").buildUpon()
+                .appendQueryParameter("_start", String.valueOf(start))
+                .appendQueryParameter("_end", String.valueOf(end))
+                .appendQueryParameter("_sort", "path")
+                .appendQueryParameter("_order", "ASC")
+                .build()
+                .toString();
+        HttpURLConnection conn = (HttpURLConnection) new URL(pageUrl).openConnection();
+        conn.setConnectTimeout(10000);
+        conn.setReadTimeout(20000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("User-Agent", CLIENT_NAME + "/1.0");
+        conn.setRequestProperty("X-ND-Authorization", "Bearer " + token);
+
+        int status = conn.getResponseCode();
+        if (status == 401) {
+            conn.disconnect();
+            return new NavidromePageResult(true, null);
+        }
+        if (status < 200 || status >= 300) {
+            conn.disconnect();
+            throw new IllegalStateException("Navidrome native API HTTP " + status);
+        }
+        String refreshed = conn.getHeaderField("X-ND-Authorization");
+        if (Compat.isNotBlank(refreshed)) {
+            navidromeJwt = refreshed.trim();
+        }
+        InputStream stream = conn.getInputStream();
+        if (stream == null) {
+            conn.disconnect();
+            return new NavidromePageResult(false, new JSONArray());
+        }
+        String body;
+        try (InputStream in = stream) {
+            body = readLimited(in, MAX_RESPONSE_BYTES);
+        } finally {
+            conn.disconnect();
+        }
+        if (body == null) {
+            throw new IllegalStateException("服务器响应过大");
+        }
+        return new NavidromePageResult(false, new JSONArray(body));
     }
 
     private static int countSongsWithPath(List<Song> songs) {
