@@ -6,14 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.2.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.2.0.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.2.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.2.1.sha256.txt` 核对文件 SHA-256 校验值。
 - **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`2.2.0`（versionCode 18，播放模式调整为顺序播放、完全随机与单曲循环）
+- 版本：`2.2.1`（versionCode 19，修复曲库音乐文件夹与服务器歌单浏览）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -29,6 +29,12 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
 - 深色、浅色、跟随系统与**自定义图片外观**（支持从相册上传背景图、深浅毛玻璃色调与实时遮罩浓度调节）
 - 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 2.2.1：修复曲库音乐文件夹与服务器歌单
+
+- 修复曲库页面首次自动汇总「全部歌曲」时与手动点击「音乐文件夹 / 服务器歌单」产生异步竞态、导致文件夹或歌单列表被全部歌曲覆盖失效的问题，并为当前选中的曲库分类增加明确的高亮状态。
+- 重构「音乐文件夹」目录浏览：同时兼容服务器配置多个媒体库文件夹（按 `musicFolderId` 严格隔离，不再串入其他目录或未知专辑歌曲）、Subsonic/Airsonic/Gonic 单挂载点下的多级真实目录树（`getIndexes` + `getMusicDirectory` 逐级进入与返回上级）以及 Navidrome 路径目录树解析（自动剥离容器公共挂载前缀）。
+- 修复并增强「服务器歌单」：兼容数字/字符串 ID 及单条目歌单 JSON 解析，支持查看歌单曲目、新建/重命名/删除服务器歌单，以及在任意歌曲长按菜单中将歌曲加入服务器歌单。
 
 ## 2.2.0：单曲循环与播放模式精简
 

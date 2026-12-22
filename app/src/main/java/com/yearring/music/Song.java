@@ -22,6 +22,8 @@ public final class Song {
     public final String suffix;
     public final String contentType;
     public final String created;
+    public final String path;
+    public final String albumArtist;
 
     public Song(
             String id,
@@ -38,7 +40,7 @@ public final class Song {
             String created
     ) {
         this(id, title, artist, album, coverArt, genre, year, duration, starred,
-                suffix, contentType, created, Compat.listOf());
+                suffix, contentType, created, Compat.listOf(), "", "");
     }
 
     public Song(
@@ -55,6 +57,27 @@ public final class Song {
             String contentType,
             String created,
             List<String> genres
+    ) {
+        this(id, title, artist, album, coverArt, genre, year, duration, starred,
+                suffix, contentType, created, genres, "", "");
+    }
+
+    public Song(
+            String id,
+            String title,
+            String artist,
+            String album,
+            String coverArt,
+            String genre,
+            int year,
+            int duration,
+            boolean starred,
+            String suffix,
+            String contentType,
+            String created,
+            List<String> genres,
+            String path,
+            String albumArtist
     ) {
         this.id = stringOrEmpty(id);
         this.title = stringOrEmpty(title);
@@ -75,6 +98,8 @@ public final class Song {
         this.suffix = stringOrEmpty(suffix);
         this.contentType = stringOrEmpty(contentType);
         this.created = stringOrEmpty(created);
+        this.path = stringOrEmpty(path);
+        this.albumArtist = stringOrEmpty(albumArtist);
     }
 
     public static Song fromJson(JSONObject value) {
@@ -88,12 +113,23 @@ public final class Song {
                 else if (label instanceof String text) genres.add(text);
             }
         }
+        String rawPath = jsonString(value, "path", "");
+        String rawTitle = jsonString(value, "title", "");
+        if (Compat.isBlank(rawTitle)) {
+            rawTitle = jsonString(value, "name", "");
+        }
+        if (Compat.isBlank(rawTitle)) {
+            rawTitle = fileBaseName(rawPath);
+        }
+        if (Compat.isBlank(rawTitle)) {
+            rawTitle = "未命名歌曲";
+        }
         return new Song(
-                jsonString(value, "id", ""),
-                jsonString(value, "title", "未命名歌曲"),
+                jsonId(value, "id", ""),
+                rawTitle,
                 jsonString(value, "artist", "未知音乐人"),
                 jsonString(value, "album", "未知专辑"),
-                jsonString(value, "coverArt", ""),
+                jsonId(value, "coverArt", ""),
                 jsonString(value, "genre", ""),
                 value.optInt("year"),
                 value.optInt("duration"),
@@ -102,13 +138,15 @@ public final class Song {
                 jsonString(value, "suffix", ""),
                 jsonString(value, "contentType", ""),
                 jsonString(value, "created", ""),
-                genres
+                genres,
+                rawPath,
+                jsonString(value, "albumArtist", "")
         );
     }
 
     public Song withStarred(boolean value) {
         return new Song(id, title, artist, album, coverArt, genre, year, duration,
-                value, suffix, contentType, created, genres);
+                value, suffix, contentType, created, genres, path, albumArtist);
     }
 
     public JSONObject toJson() {
@@ -129,6 +167,8 @@ public final class Song {
             value.put("suffix", suffix);
             value.put("contentType", contentType);
             value.put("created", created);
+            if (!Compat.isBlank(path)) value.put("path", path);
+            if (!Compat.isBlank(albumArtist)) value.put("albumArtist", albumArtist);
             return value;
         } catch (Exception error) {
             throw new IllegalStateException(error);
@@ -150,8 +190,24 @@ public final class Song {
         return value == null ? "" : value;
     }
 
+    private static String jsonId(JSONObject value, String key, String fallback) {
+        Object field = value.opt(key);
+        if (field instanceof String text) return text;
+        if (field instanceof Number number) return String.valueOf(number);
+        return fallback;
+    }
+
     private static String jsonString(JSONObject value, String key, String fallback) {
         Object field = value.opt(key);
         return field instanceof String text ? text : fallback;
+    }
+
+    private static String fileBaseName(String rawPath) {
+        if (Compat.isBlank(rawPath)) return "";
+        String normalized = rawPath.replace('\\', '/');
+        int slash = normalized.lastIndexOf('/');
+        String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
     }
 }

@@ -80,6 +80,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
         YEAR_ASC
     }
 
+    private enum LibrarySection {
+        ALL_SONGS,
+        FOLDERS,
+        PLAYLISTS,
+        ARTISTS,
+        ALBUMS,
+        SEARCH
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(5);
     private final Collator chineseCollator = Collator.getInstance(Locale.CHINA);
@@ -110,6 +119,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private int lastDuration;
     private String displayedSongId = "";
     private SongSortMode songSortMode = SongSortMode.ADDED_DESC;
+    private LibrarySection activeLibrarySection = LibrarySection.ALL_SONGS;
+    private int browserGeneration;
     private static final int REQ_INSTALL_PERMISSION = 2001;
     private static final int REQ_PICK_WALLPAPER = 2002;
     private final AppUpdater updater = new AppUpdater();
@@ -442,19 +453,36 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showLibrary() {
         ScrollView scroll = new ScrollView(this);
-        LinearLayout page = page("我的曲库", "浏览服务器上的歌手、专辑和歌单");
+        LinearLayout page = page("我的曲库", "按服务器文件夹、歌单、歌手或专辑浏览");
         scroll.addView(page, matchWrap());
         content.addView(scroll, match());
 
         LinearLayout browser = column(8);
         browser.setTag("library_browser");
-        addSearchBar(page, "输入关键词开始搜索", query ->
-                runSongLoadInto("正在搜索…", () -> client.search(query), browser));
 
-        LinearLayout categories = row(10);
         Button artists = secondaryButton("全部歌手");
         Button albums = secondaryButton("全部专辑");
         Button playlists = secondaryButton("服务器歌单");
+        Button allSongs = secondaryButton("全部歌曲");
+        Button folders = secondaryButton("音乐文件夹");
+        playlists.setTag("lib_tab_playlists");
+        folders.setTag("lib_tab_folders");
+
+        Runnable refreshTabStyles = () -> {
+            styleLibraryCategoryButton(artists, activeLibrarySection == LibrarySection.ARTISTS);
+            styleLibraryCategoryButton(albums, activeLibrarySection == LibrarySection.ALBUMS);
+            styleLibraryCategoryButton(playlists, activeLibrarySection == LibrarySection.PLAYLISTS);
+            styleLibraryCategoryButton(allSongs, activeLibrarySection == LibrarySection.ALL_SONGS);
+            styleLibraryCategoryButton(folders, activeLibrarySection == LibrarySection.FOLDERS);
+        };
+
+        addSearchBar(page, "输入关键词开始搜索", query -> {
+            activeLibrarySection = LibrarySection.SEARCH;
+            refreshTabStyles.run();
+            runSongLoadInto("正在搜索…", () -> client.search(query), browser);
+        });
+
+        LinearLayout categories = row(10);
         categories.addView(artists, new LinearLayout.LayoutParams(0, dp(54), 1f));
         categories.addView(albums, new LinearLayout.LayoutParams(0, dp(54), 1f));
         categories.addView(playlists, new LinearLayout.LayoutParams(0, dp(54), 1f));
@@ -462,15 +490,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
         addTopMargin(categories, 18);
 
         LinearLayout songFolders = row(10);
-        Button allSongs = secondaryButton("全部歌曲");
-        Button folders = secondaryButton("音乐文件夹");
         songFolders.addView(allSongs, new LinearLayout.LayoutParams(0, dp(54), 1f));
         songFolders.addView(folders, new LinearLayout.LayoutParams(0, dp(54), 1f));
         page.addView(songFolders, matchHeight(58));
         addTopMargin(songFolders, 10);
 
         LinearLayout syncActions = row(10);
-        Button refresh = secondaryButton("刷新曲库");
+        Button refresh = secondaryButton("刷新当前页");
         Button scan = primaryButton("扫描新文件");
         syncActions.addView(refresh, new LinearLayout.LayoutParams(0, dp(54), 1f));
         syncActions.addView(scan, new LinearLayout.LayoutParams(0, dp(54), 1f));
@@ -479,43 +505,85 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         page.addView(browser, matchWrap());
         addTopMargin(browser, 14);
-        scan.setOnClickListener(view -> startServerScan(scan, browser));
-        refresh.setOnClickListener(view ->
-                runSongLoadInto("正在刷新全部歌曲…", client::allSongs, browser));
 
-        artists.setOnClickListener(view -> runLibraryLoad("正在加载全部歌手…", client::artists, browser));
-        albums.setOnClickListener(view -> runLibraryLoad("正在加载全部专辑…", client::allAlbums, browser));
-        playlists.setOnClickListener(view -> runLibraryLoad("正在加载服务器歌单…", client::playlists, browser));
-        folders.setOnClickListener(view -> runLibraryLoad("正在加载音乐文件夹…", client::musicFolders, browser));
-        allSongs.setOnClickListener(view ->
-                runSongLoadInto("正在汇总全部歌曲，曲库较大时需要一点时间…", client::allSongs, browser));
+        Runnable loadActiveSection = () -> {
+            refreshTabStyles.run();
+            switch (activeLibrarySection) {
+                case FOLDERS -> loadMusicFoldersRoot(browser);
+                case PLAYLISTS -> loadServerPlaylists(browser);
+                case ARTISTS -> runLibraryLoad("正在加载全部歌手…", client::artists, browser, null);
+                case ALBUMS -> runLibraryLoad("正在加载全部专辑…", client::allAlbums, browser, null);
+                default -> {
+                    activeLibrarySection = LibrarySection.ALL_SONGS;
+                    refreshTabStyles.run();
+                    runSongLoadInto("正在汇总全部歌曲…", client::allSongs, browser);
+                }
+            }
+        };
 
-        TextView help = text("提示：长按歌曲可单曲循环播放、加入收藏或归入收藏夹。", 14, MUTED, Typeface.NORMAL);
+        scan.setOnClickListener(view -> startServerScan(scan, browser, loadActiveSection));
+        refresh.setOnClickListener(view -> loadActiveSection.run());
+
+        artists.setOnClickListener(view -> {
+            activeLibrarySection = LibrarySection.ARTISTS;
+            loadActiveSection.run();
+        });
+        albums.setOnClickListener(view -> {
+            activeLibrarySection = LibrarySection.ALBUMS;
+            loadActiveSection.run();
+        });
+        playlists.setOnClickListener(view -> {
+            activeLibrarySection = LibrarySection.PLAYLISTS;
+            loadActiveSection.run();
+        });
+        folders.setOnClickListener(view -> {
+            activeLibrarySection = LibrarySection.FOLDERS;
+            loadActiveSection.run();
+        });
+        allSongs.setOnClickListener(view -> {
+            activeLibrarySection = LibrarySection.ALL_SONGS;
+            loadActiveSection.run();
+        });
+
+        TextView help = text("提示：点击「音乐文件夹」可按服务器文件夹独立浏览与播放；长按歌曲可单曲循环、加入收藏或加入服务器歌单。",
+                14, MUTED, Typeface.NORMAL);
+        help.setSingleLine(false);
+        help.setMaxLines(3);
         page.addView(help, matchWrap());
         addTopMargin(help, 18);
-        runSongLoadInto("正在自动加载全部歌曲…", client::allSongs, browser);
+
+        if (activeLibrarySection == LibrarySection.SEARCH) {
+            activeLibrarySection = LibrarySection.ALL_SONGS;
+        }
+        loadActiveSection.run();
     }
 
-    private void startServerScan(Button button, LinearLayout refreshTarget) {
+    private void styleLibraryCategoryButton(Button button, boolean selected) {
+        button.setSelected(selected);
+        button.setTextColor(selected ? theme.ON_ACCENT : INK);
+        button.setBackground(MusicTheme.ripple(this, selected ? ACCENT : CARD, 16));
+    }
+
+    private void startServerScan(Button button, LinearLayout refreshTarget, Runnable onCompleteReload) {
         button.setEnabled(false);
         button.setText("正在扫描新文件…");
         io.execute(() -> {
             try {
                 SubsonicClient.ScanStatus status = client.startScan();
                 main.post(() -> button.setText(status.scanning ? "服务器扫描中…" : "扫描请求已提交"));
-                waitForScan(button, refreshTarget);
+                waitForScan(button, refreshTarget, onCompleteReload);
             } catch (Exception error) {
                 main.post(() -> {
                     button.setEnabled(true);
                     button.setText("扫描新文件");
-                    toast("当前账号无法启动扫描，已直接刷新曲库");
-                    runSongLoadInto("正在刷新全部歌曲…", client::allSongs, refreshTarget);
+                    toast("当前账号无法启动扫描，已直接刷新当前视图");
+                    onCompleteReload.run();
                 });
             }
         });
     }
 
-    private void waitForScan(Button button, LinearLayout refreshTarget) {
+    private void waitForScan(Button button, LinearLayout refreshTarget, Runnable onCompleteReload) {
         io.execute(() -> {
             try {
                 for (int i = 0; i < 120; i++) {
@@ -530,14 +598,14 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 main.post(() -> {
                     button.setEnabled(true);
                     button.setText("扫描新文件");
-                    runSongLoadInto("正在加载最新歌曲…", client::allSongs, refreshTarget);
+                    onCompleteReload.run();
                     toast("服务器曲库已刷新");
                 });
             } catch (Exception error) {
                 main.post(() -> {
                     button.setEnabled(true);
                     button.setText("扫描新文件");
-                    runSongLoadInto("正在刷新全部歌曲…", client::allSongs, refreshTarget);
+                    onCompleteReload.run();
                 });
             }
         });
@@ -547,100 +615,565 @@ public final class MainActivity extends Activity implements PlaybackService.List
         List<LibraryItem> run() throws Exception;
     }
 
-    private void runLibraryLoad(String loadingText, LibraryTask task, LinearLayout target) {
+    private void loadMusicFoldersRoot(LinearLayout target) {
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+        target.addView(text("正在读取服务器音乐文件夹…", 15, MUTED, Typeface.NORMAL), matchWrap());
+        io.execute(() -> {
+            try {
+                SubsonicClient.FolderView rootView = client.browseRootFolders();
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    List<SubsonicClient.FolderView> stack = new ArrayList<>();
+                    stack.add(rootView);
+                    renderFolderView(target, stack);
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "加载文件夹失败：" + readableError(error),
+                            () -> loadMusicFoldersRoot(target));
+                });
+            }
+        });
+    }
+
+    private void openFolderEntry(
+            LinearLayout target,
+            List<SubsonicClient.FolderView> stack,
+            SubsonicClient.FolderEntry entry
+    ) {
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+        target.addView(text("正在打开文件夹「" + entry.title + "」…", 15, MUTED, Typeface.NORMAL), matchWrap());
+        io.execute(() -> {
+            try {
+                SubsonicClient.FolderView subView = client.openFolderEntry(entry);
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    stack.add(subView);
+                    renderFolderView(target, stack);
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "打开文件夹失败：" + readableError(error),
+                            () -> renderFolderView(target, stack));
+                });
+            }
+        });
+    }
+
+    private void renderFolderView(LinearLayout target, List<SubsonicClient.FolderView> stack) {
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+        if (stack.isEmpty()) return;
+        SubsonicClient.FolderView current = stack.get(stack.size() - 1);
+
+        // Breadcrumb & Back header
+        LinearLayout header = row(10);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        if (stack.size() > 1) {
+            Button back = smallButton("← 返回上级");
+            back.setTag("folder_back");
+            back.setOnClickListener(v -> {
+                browserGeneration++;
+                stack.remove(stack.size() - 1);
+                renderFolderView(target, stack);
+            });
+            header.addView(back, size(dp(96), dp(40)));
+        }
+        StringBuilder pathTitle = new StringBuilder();
+        for (int i = 0; i < stack.size(); i++) {
+            if (i > 0) pathTitle.append(" / ");
+            pathTitle.append(stack.get(i).title);
+        }
+        TextView breadcrumb = text(pathTitle.toString(), 15, INK, Typeface.BOLD);
+        breadcrumb.setSingleLine(true);
+        header.addView(breadcrumb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        target.addView(header, matchWrap());
+
+        if (Compat.isNotBlank(current.hint)) {
+            TextView hintCard = text(current.hint, 13, MUTED, Typeface.NORMAL);
+            hintCard.setSingleLine(false);
+            hintCard.setMaxLines(6);
+            hintCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+            hintCard.setBackground(round(CARD, 16));
+            target.addView(hintCard, matchWrap());
+            addTopMargin(hintCard, 8);
+        }
+
+        if (current.folders.isEmpty() && current.songs.isEmpty()) {
+            TextView empty = text("该文件夹下暂时没有子文件夹或音乐文件", 15, MUTED, Typeface.NORMAL);
+            empty.setPadding(dp(4), dp(24), dp(4), dp(24));
+            target.addView(empty, matchWrap());
+            return;
+        }
+
+        if (current.songs.isEmpty() && !current.recursiveSongs.isEmpty() && stack.size() > 1) {
+            List<Song> allFolderSongs = favorites.apply(current.recursiveSongs);
+            Button playRecursive = secondaryButton("播放此文件夹及子目录全部歌曲（" + allFolderSongs.size() + " 首）");
+            playRecursive.setTextColor(ACCENT);
+            playRecursive.setOnClickListener(v -> play(allFolderSongs, 0));
+            target.addView(playRecursive, matchHeight(48));
+            addTopMargin(playRecursive, 8);
+        }
+
+        for (SubsonicClient.FolderEntry folder : current.folders) {
+            LinearLayout row = row(12);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(9), dp(12), dp(9));
+            row.setBackground(MusicTheme.ripple(this, CARD, 18));
+
+            FrameLayout art = artworkFrame(52);
+            TextView mark = text("夹", 20, ACCENT, Typeface.BOLD);
+            mark.setGravity(Gravity.CENTER);
+            art.addView(mark, match());
+            ImageView cover = artworkImage();
+            art.addView(cover, match());
+            String coverUrl = client.coverUrl(folder.coverArt, 300);
+            if (!Compat.isBlank(coverUrl)) images.load(coverUrl, cover);
+            row.addView(art, size(dp(52), dp(52)));
+
+            LinearLayout meta = column(0);
+            TextView title = text(folder.title, 16, INK, Typeface.BOLD);
+            title.setSingleLine(true);
+            TextView subtitle = text(
+                    Compat.isBlank(folder.subtitle) ? "音乐文件夹" : folder.subtitle,
+                    13, MUTED, Typeface.NORMAL);
+            subtitle.setSingleLine(true);
+            meta.addView(title, matchWrap());
+            meta.addView(subtitle, matchWrap());
+            row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(text("›", 26, MUTED, Typeface.NORMAL), wrap());
+
+            target.addView(row, matchHeight(70));
+            addTopMargin(row, 6);
+            row.setOnClickListener(v -> openFolderEntry(target, stack, folder));
+        }
+
+        if (!current.songs.isEmpty()) {
+            List<Song> folderSongs = favorites.apply(current.songs);
+            if (!current.folders.isEmpty()) {
+                TextView songsHeader = text("当前文件夹内歌曲（" + folderSongs.size() + " 首）",
+                        14, MUTED, Typeface.BOLD);
+                target.addView(songsHeader, matchWrap());
+                addTopMargin(songsHeader, 14);
+            }
+            LinearLayout songsContainer = column(8);
+            target.addView(songsContainer, matchWrap());
+            addTopMargin(songsContainer, 6);
+            renderSongs(songsContainer, folderSongs, true);
+        }
+    }
+
+    private void loadServerPlaylists(LinearLayout target) {
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+        target.addView(text("正在读取服务器歌单…", 15, MUTED, Typeface.NORMAL), matchWrap());
+        io.execute(() -> {
+            try {
+                List<LibraryItem> playlists = client.playlists();
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    renderServerPlaylists(target, playlists);
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "加载服务器歌单失败：" + readableError(error),
+                            () -> loadServerPlaylists(target));
+                });
+            }
+        });
+    }
+
+    private void renderServerPlaylists(LinearLayout target, List<LibraryItem> playlists) {
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+
+        LinearLayout header = row(10);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("服务器歌单（" + playlists.size() + "）", 15, INK, Typeface.BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button createBtn = smallButton("+ 新建歌单");
+        createBtn.setTag("create_server_playlist");
+        createBtn.setTextColor(ACCENT);
+        createBtn.setOnClickListener(v -> promptCreateServerPlaylist(null, () -> loadServerPlaylists(target)));
+        header.addView(createBtn, size(dp(96), dp(40)));
+        target.addView(header, matchWrap());
+
+        if (playlists.isEmpty()) {
+            TextView empty = text("服务器上还没有歌单。\n可点击右上角「+ 新建歌单」创建，或在任意歌曲上长按选择「加入服务器歌单」。",
+                    14, MUTED, Typeface.NORMAL);
+            empty.setSingleLine(false);
+            empty.setMaxLines(5);
+            empty.setPadding(dp(16), dp(18), dp(16), dp(18));
+            empty.setBackground(round(CARD, 18));
+            target.addView(empty, matchWrap());
+            addTopMargin(empty, 10);
+            return;
+        }
+
+        for (LibraryItem item : playlists) {
+            LinearLayout row = buildLibraryItemRow(item);
+            row.setBackground(MusicTheme.ripple(this, CARD, 18));
+            target.addView(row, matchHeight(72));
+            addTopMargin(row, 6);
+            row.setOnClickListener(v -> openServerPlaylist(item, target));
+            row.setOnLongClickListener(v -> {
+                showServerPlaylistMenu(item, target);
+                return true;
+            });
+        }
+    }
+
+    private void openServerPlaylist(LibraryItem playlist, LinearLayout target) {
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
+        target.removeAllViews();
+        target.addView(text("正在加载歌单「" + playlist.title + "」…", 15, MUTED, Typeface.NORMAL), matchWrap());
+        io.execute(() -> {
+            try {
+                List<Song> songs = favorites.apply(client.playlistSongs(playlist.id));
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    target.removeAllViews();
+                    LinearLayout navHeader = row(10);
+                    navHeader.setGravity(Gravity.CENTER_VERTICAL);
+                    Button back = smallButton("← 返回歌单");
+                    back.setOnClickListener(v -> loadServerPlaylists(target));
+                    navHeader.addView(back, size(dp(96), dp(40)));
+                    TextView heading = text(playlist.title + "（" + songs.size() + " 首）",
+                            15, INK, Typeface.BOLD);
+                    heading.setSingleLine(true);
+                    navHeader.addView(heading, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    target.addView(navHeader, matchWrap());
+
+                    LinearLayout songBox = column(8);
+                    target.addView(songBox, matchWrap());
+                    addTopMargin(songBox, 8);
+                    renderSongs(songBox, songs, false);
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "加载歌单失败：" + readableError(error),
+                            () -> loadServerPlaylists(target));
+                });
+            }
+        });
+    }
+
+    private void showServerPlaylistMenu(LibraryItem playlist, LinearLayout target) {
+        String[] actions = {"打开歌单", "重命名歌单", "删除服务器歌单"};
+        new AlertDialog.Builder(this)
+                .setTitle(playlist.title)
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) {
+                        openServerPlaylist(playlist, target);
+                    } else if (which == 1) {
+                        EditText input = field("歌单名称");
+                        input.setText(playlist.title);
+                        new AlertDialog.Builder(this)
+                                .setTitle("重命名服务器歌单")
+                                .setView(input)
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("保存", (rd, rw) -> {
+                                    String name = input.getText().toString().trim();
+                                    if (Compat.isBlank(name)) {
+                                        toast("歌单名称不能为空");
+                                        return;
+                                    }
+                                    io.execute(() -> {
+                                        try {
+                                            client.renamePlaylist(playlist.id, name);
+                                            main.post(() -> {
+                                                toast("歌单已重命名");
+                                                loadServerPlaylists(target);
+                                            });
+                                        } catch (Exception err) {
+                                            main.post(() -> message("重命名失败", readableError(err)));
+                                        }
+                                    });
+                                })
+                                .show();
+                    } else if (which == 2) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("删除服务器歌单？")
+                                .setMessage("将从服务器删除歌单「" + playlist.title + "」（不会删除服务器上的音乐文件）。")
+                                .setNegativeButton("取消", null)
+                                .setPositiveButton("删除", (dd, dw) -> io.execute(() -> {
+                                    try {
+                                        client.deletePlaylist(playlist.id);
+                                        main.post(() -> {
+                                            toast("已删除歌单 " + playlist.title);
+                                            loadServerPlaylists(target);
+                                        });
+                                    } catch (Exception err) {
+                                        main.post(() -> message("删除歌单失败", readableError(err)));
+                                    }
+                                }))
+                                .show();
+                    }
+                })
+                .show();
+    }
+
+    private void promptCreateServerPlaylist(Song songToAdd, Runnable onCreated) {
+        EditText input = field("输入新歌单名称");
+        input.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("新建服务器歌单")
+                .setView(input)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("创建", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (Compat.isBlank(name)) {
+                        toast("请输入歌单名称");
+                        return;
+                    }
+                    io.execute(() -> {
+                        try {
+                            client.createPlaylist(name, songToAdd == null ? null : songToAdd.id);
+                            main.post(() -> {
+                                if (isDestroyed() || isFinishing()) return;
+                                toast(songToAdd == null
+                                        ? ("已创建服务器歌单「" + name + "」")
+                                        : ("已创建歌单「" + name + "」并加入歌曲"));
+                                if (onCreated != null) onCreated.run();
+                            });
+                        } catch (Exception error) {
+                            main.post(() -> {
+                                if (!isDestroyed() && !isFinishing()) {
+                                    message("创建服务器歌单失败", readableError(error));
+                                }
+                            });
+                        }
+                    });
+                })
+                .show();
+    }
+
+    private void showServerPlaylistPicker(Song song) {
+        if (client == null) return;
+        toast("正在读取服务器歌单…");
+        io.execute(() -> {
+            try {
+                List<LibraryItem> playlists = client.playlists();
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    String[] labels = new String[playlists.size() + 1];
+                    labels[0] = "+ 新建服务器歌单并加入";
+                    for (int i = 0; i < playlists.size(); i++) {
+                        labels[i + 1] = playlists.get(i).title + "（" + playlists.get(i).subtitle + "）";
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle("加入服务器歌单")
+                            .setItems(labels, (d, which) -> {
+                                if (which == 0) {
+                                    promptCreateServerPlaylist(song, null);
+                                    return;
+                                }
+                                LibraryItem chosen = playlists.get(which - 1);
+                                io.execute(() -> {
+                                    try {
+                                        client.addSongToPlaylist(chosen.id, song.id);
+                                        main.post(() -> toast("已加入服务器歌单「" + chosen.title + "」"));
+                                    } catch (Exception error) {
+                                        main.post(() -> message("加入歌单失败", readableError(error)));
+                                    }
+                                });
+                            })
+                            .show();
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                        message("读取服务器歌单失败", readableError(error));
+                    }
+                });
+            }
+        });
+    }
+
+    private void runLibraryLoad(
+            String loadingText,
+            LibraryTask task,
+            LinearLayout target,
+            Runnable backAction
+    ) {
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
         target.removeAllViews();
         TextView loading = text(loadingText, 15, MUTED, Typeface.NORMAL);
         target.addView(loading, matchWrap());
         io.execute(() -> {
             try {
                 List<LibraryItem> items = task.run();
-                main.post(() -> renderLibraryItems(target, items));
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    renderLibraryItems(target, items, backAction);
+                });
             } catch (Exception error) {
                 main.post(() -> {
-                    target.removeAllViews();
-                    target.addView(text("加载失败：" + readableError(error), 15, ACCENT, Typeface.NORMAL), matchWrap());
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "加载失败：" + readableError(error), backAction);
                 });
             }
         });
     }
 
-    private void renderLibraryItems(LinearLayout target, List<LibraryItem> items) {
+    private void renderLibraryItems(LinearLayout target, List<LibraryItem> items, Runnable backAction) {
+        removeAlphabetIndexBar();
         target.removeAllViews();
+        if (backAction != null) {
+            Button back = smallButton("← 返回列表");
+            back.setOnClickListener(v -> backAction.run());
+            target.addView(back, size(dp(104), dp(40)));
+        }
         if (items.isEmpty()) {
             target.addView(text("这里还没有内容", 16, MUTED, Typeface.NORMAL), matchWrap());
             return;
         }
         for (LibraryItem item : items) {
-            LinearLayout row = row(12);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(8), dp(7), dp(8), dp(7));
-
-            FrameLayout art = artworkFrame(58);
-            TextView mark = text(item.type == LibraryItem.Type.ARTIST
-                    ? "人"
-                    : (item.type == LibraryItem.Type.FOLDER ? "夹" : "♪"), 21, ACCENT, Typeface.BOLD);
-            mark.setGravity(Gravity.CENTER);
-            art.addView(mark, match());
-            ImageView cover = artworkImage();
-            art.addView(cover, match());
-            String coverUrl = client.coverUrl(item.coverArt, 300);
-            if (!Compat.isBlank(coverUrl)) images.load(coverUrl, cover);
-            row.addView(art, size(dp(58), dp(58)));
-
-            LinearLayout meta = column(0);
-            TextView title = text(item.title, 16, INK, Typeface.BOLD);
-            title.setSingleLine(true);
-            TextView subtitle = text(item.subtitle, 13, MUTED, Typeface.NORMAL);
-            subtitle.setSingleLine(true);
-            meta.addView(title, matchWrap());
-            meta.addView(subtitle, matchWrap());
-            row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(text("›", 28, MUTED, Typeface.NORMAL), wrap());
-            target.addView(row, matchHeight(74));
-            row.setOnClickListener(view -> openLibraryItem(item, target));
+            LinearLayout row = buildLibraryItemRow(item);
+            row.setBackground(MusicTheme.ripple(this, CARD, 18));
+            target.addView(row, matchHeight(72));
+            addTopMargin(row, 6);
+            row.setOnClickListener(view -> openLibraryItem(item, target, () -> renderLibraryItems(target, items, backAction)));
         }
     }
 
-    private void openLibraryItem(LibraryItem item, LinearLayout target) {
+    private LinearLayout buildLibraryItemRow(LibraryItem item) {
+        LinearLayout row = row(12);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        FrameLayout art = artworkFrame(54);
+        TextView mark = text(item.type == LibraryItem.Type.ARTIST
+                ? "人"
+                : (item.type == LibraryItem.Type.FOLDER ? "夹" : "♪"), 21, ACCENT, Typeface.BOLD);
+        mark.setGravity(Gravity.CENTER);
+        art.addView(mark, match());
+        ImageView cover = artworkImage();
+        art.addView(cover, match());
+        String coverUrl = client.coverUrl(item.coverArt, 300);
+        if (!Compat.isBlank(coverUrl)) images.load(coverUrl, cover);
+        row.addView(art, size(dp(54), dp(54)));
+
+        LinearLayout meta = column(0);
+        TextView title = text(item.title, 16, INK, Typeface.BOLD);
+        title.setSingleLine(true);
+        TextView subtitle = text(item.subtitle, 13, MUTED, Typeface.NORMAL);
+        subtitle.setSingleLine(true);
+        meta.addView(title, matchWrap());
+        meta.addView(subtitle, matchWrap());
+        row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(text("›", 26, MUTED, Typeface.NORMAL), wrap());
+        return row;
+    }
+
+    private void openLibraryItem(LibraryItem item, LinearLayout target, Runnable onBack) {
         if (item.type == LibraryItem.Type.ARTIST) {
-            runLibraryLoad("正在加载 " + item.title + " 的专辑…", () -> client.artistAlbums(item.id), target);
+            runLibraryLoad("正在加载 " + item.title + " 的专辑…",
+                    () -> client.artistAlbums(item.id), target, onBack);
+            return;
+        }
+        if (item.type == LibraryItem.Type.PLAYLIST) {
+            openServerPlaylist(item, target);
             return;
         }
         if (item.type == LibraryItem.Type.FOLDER) {
-            runSongLoadInto("正在加载 " + item.title + " 中的歌曲…", () -> client.musicFolderSongs(item.id), target);
+            runSongLoadInto("正在加载 " + item.title + " 中的歌曲…",
+                    () -> client.musicFolderSongs(item.id), target);
             return;
         }
+        final int requestId = ++browserGeneration;
+        removeAlphabetIndexBar();
         target.removeAllViews();
-        target.addView(text("正在加载歌曲…", 15, MUTED, Typeface.NORMAL), matchWrap());
+        target.addView(text("正在加载专辑「" + item.title + "」…", 15, MUTED, Typeface.NORMAL), matchWrap());
         io.execute(() -> {
             try {
-                List<Song> songs = item.type == LibraryItem.Type.PLAYLIST
-                        ? client.playlistSongs(item.id)
-                        : client.albumSongs(item.id);
-                main.post(() -> renderSongs(target, songs, false));
+                List<Song> songs = favorites.apply(client.albumSongs(item.id));
+                main.post(() -> {
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    target.removeAllViews();
+                    if (onBack != null) {
+                        LinearLayout header = row(10);
+                        header.setGravity(Gravity.CENTER_VERTICAL);
+                        Button back = smallButton("← 返回专辑");
+                        back.setOnClickListener(v -> {
+                            browserGeneration++;
+                            onBack.run();
+                        });
+                        header.addView(back, size(dp(96), dp(40)));
+                        TextView albumTitle = text(item.title, 15, INK, Typeface.BOLD);
+                        albumTitle.setSingleLine(true);
+                        header.addView(albumTitle, new LinearLayout.LayoutParams(
+                                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                        target.addView(header, matchWrap());
+                    }
+                    LinearLayout songBox = column(8);
+                    target.addView(songBox, matchWrap());
+                    addTopMargin(songBox, 8);
+                    renderSongs(songBox, songs, false);
+                });
             } catch (Exception error) {
                 main.post(() -> {
-                    target.removeAllViews();
-                    target.addView(text("加载失败：" + readableError(error), 15, ACCENT, Typeface.NORMAL), matchWrap());
+                    if (isStaleBrowserRequest(requestId, target)) return;
+                    showBrowserError(target, "加载失败：" + readableError(error), onBack);
                 });
             }
         });
     }
 
     private void runSongLoadInto(String loadingText, SongTask task, LinearLayout target) {
+        final boolean isLibraryBrowser = "library_browser".equals(target.getTag());
+        final int requestId = isLibraryBrowser ? ++browserGeneration : 0;
+        if (isLibraryBrowser) {
+            removeAlphabetIndexBar();
+        }
         target.removeAllViews();
         target.addView(text(loadingText, 15, MUTED, Typeface.NORMAL), matchWrap());
         io.execute(() -> {
             try {
                 List<Song> songs = favorites.apply(task.run());
-                main.post(() -> renderSongs(target, songs));
+                main.post(() -> {
+                    if (isLibraryBrowser && isStaleBrowserRequest(requestId, target)) return;
+                    if (isDestroyed() || isFinishing()) return;
+                    renderSongs(target, songs);
+                });
             } catch (Exception error) {
                 main.post(() -> {
-                    target.removeAllViews();
-                    target.addView(text("加载失败：" + readableError(error), 15, ACCENT, Typeface.NORMAL), matchWrap());
+                    if (isLibraryBrowser && isStaleBrowserRequest(requestId, target)) return;
+                    if (isDestroyed() || isFinishing()) return;
+                    showBrowserError(target, "加载失败：" + readableError(error), null);
                 });
             }
         });
+    }
+
+    private boolean isStaleBrowserRequest(int requestId, LinearLayout target) {
+        return isDestroyed() || isFinishing() || requestId != browserGeneration || target.getWindowToken() == null && !target.isAttachedToWindow() && activeTab != 1;
+    }
+
+    private void showBrowserError(LinearLayout target, String text, Runnable retryOrBack) {
+        target.removeAllViews();
+        TextView err = text(text, 15, ACCENT, Typeface.NORMAL);
+        err.setSingleLine(false);
+        err.setMaxLines(4);
+        target.addView(err, matchWrap());
+        if (retryOrBack != null) {
+            Button retry = smallButton("重试 / 返回");
+            retry.setOnClickListener(v -> retryOrBack.run());
+            target.addView(retry, size(dp(112), dp(40)));
+            addTopMargin(retry, 10);
+        }
     }
 
     private void showFavorites() {
@@ -1707,7 +2240,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 "播放",
                 "单曲循环播放",
                 favorites.isFavorite(song) ? "取消收藏" : "加入收藏",
-                "加入收藏夹"
+                "加入本机收藏夹",
+                "加入服务器歌单"
         };
         new AlertDialog.Builder(this)
                 .setTitle(song.title)
@@ -1720,6 +2254,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                             toggleFavorite(song, !favorites.isFavorite(song), hidden);
                         }
                         case 3 -> showFavoriteFolderPicker(song);
+                        case 4 -> showServerPlaylistPicker(song);
                         default -> {
                         }
                     }
