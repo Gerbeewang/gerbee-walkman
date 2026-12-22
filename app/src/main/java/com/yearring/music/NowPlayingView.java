@@ -72,7 +72,7 @@ public final class NowPlayingView extends LinearLayout {
         theme = MusicTheme.palette(context);
         this.actions = actions;
         setOrientation(VERTICAL);
-        setBackgroundColor(theme.BG);
+        MusicTheme.applyRootBackground(this);
 
         LinearLayout header = row();
         ImageButton close = iconButton(Icon.COLLAPSE, theme.TEXT, "收起播放器", false);
@@ -119,6 +119,9 @@ public final class NowPlayingView extends LinearLayout {
         artCard.addView(artwork, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         lyrics = new LyricsView(context);
+        if (theme.customWallpaper) {
+            lyrics.setBackgroundColor(Color.TRANSPARENT);
+        }
         lyrics.setOnSeekListener(position -> {
             if (this.actions != null) this.actions.seekTo((int) Math.min(Integer.MAX_VALUE, Math.max(0, position)));
         });

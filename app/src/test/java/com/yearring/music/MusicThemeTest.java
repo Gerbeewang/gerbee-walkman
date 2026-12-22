@@ -7,6 +7,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Looper;
 import android.view.View;
@@ -14,6 +16,9 @@ import android.view.View;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -28,22 +33,26 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {28, 35})
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 public class MusicThemeTest {
     private Context application;
 
     @Before public void clearChoice() {
         application = RuntimeEnvironment.getApplication();
+        MusicTheme.clearCustomWallpaper(application);
         application.getSharedPreferences("gerbee_appearance", Context.MODE_PRIVATE).edit().clear().commit();
     }
 
     @After public void restoreDefault() {
+        MusicTheme.clearCustomWallpaper(application);
         MusicTheme.setPreference(application, MusicTheme.Mode.DARK);
     }
 
@@ -131,6 +140,65 @@ public class MusicThemeTest {
             controller.pause().stop().destroy();
             serviceController.destroy();
         }
+    }
+
+    @Test public void savingCustomWallpaperActivatesFrostedPaletteAndAutoAdaptsToBrightness() throws Exception {
+        Bitmap darkPhoto = solidBitmap(160, 240, Color.rgb(18, 28, 42));
+        ByteArrayOutputStream darkStream = new ByteArrayOutputStream();
+        assertTrue(darkPhoto.compress(Bitmap.CompressFormat.PNG, 100, darkStream));
+        darkPhoto.recycle();
+
+        MusicTheme.saveCustomWallpaper(application, new ByteArrayInputStream(darkStream.toByteArray()));
+        assertEquals(MusicTheme.Mode.CUSTOM, MusicTheme.preference(application));
+        assertTrue(MusicTheme.hasCustomWallpaper(application));
+        assertTrue(MusicTheme.isCustomWallpaperActive(application));
+        assertEquals("自定义图片", MusicTheme.preferenceLabel(application));
+
+        MusicTheme.Palette darkGlass = MusicTheme.palette(application);
+        assertTrue(darkGlass.customWallpaper);
+        assertTrue("A dark photo under AUTO style must choose dark frosted glass", darkGlass.dark);
+        assertTrue("Custom wallpaper cards must be translucent", Color.alpha(darkGlass.SURFACE) < 255);
+
+        NowPlayingView customPlayer = new NowPlayingView(application);
+        assertTrue(customPlayer.getBackground() instanceof MusicTheme.WallpaperDrawable);
+        customPlayer.release();
+
+        Bitmap brightPhoto = solidBitmap(160, 240, Color.rgb(242, 246, 240));
+        MusicTheme.saveCustomWallpaperBitmap(application, brightPhoto);
+        brightPhoto.recycle();
+
+        MusicTheme.Palette lightGlass = MusicTheme.palette(application);
+        assertTrue(lightGlass.customWallpaper);
+        assertFalse("A bright photo under AUTO style must choose light frosted glass", lightGlass.dark);
+
+        MusicTheme.setCustomStyle(application, MusicTheme.CustomStyle.DARK_GLASS);
+        assertTrue("Explicit DARK_GLASS must override AUTO", MusicTheme.palette(application).dark);
+
+        MusicTheme.clearCustomWallpaper(application);
+        assertFalse(MusicTheme.hasCustomWallpaper(application));
+        assertEquals(MusicTheme.Mode.DARK, MusicTheme.preference(application));
+    }
+
+    @Test public void scrimPercentClampsBoundsAndCorruptUploadLeavesExistingThemeIntact() {
+        MusicTheme.setPreference(application, MusicTheme.Mode.LIGHT);
+        MusicTheme.setScrimPercent(application, 1);
+        assertEquals(MusicTheme.minScrimPercent(), MusicTheme.scrimPercent(application));
+        MusicTheme.setScrimPercent(application, 99);
+        assertEquals(MusicTheme.maxScrimPercent(), MusicTheme.scrimPercent(application));
+
+        try {
+            MusicTheme.saveCustomWallpaper(application, new ByteArrayInputStream(new byte[]{1, 2, 3, 4}));
+            fail("Expected corrupt image bytes to be rejected");
+        } catch (IOException expected) {
+            assertEquals(MusicTheme.Mode.LIGHT, MusicTheme.preference(application));
+            assertFalse(MusicTheme.hasCustomWallpaper(application));
+        }
+    }
+
+    private static Bitmap solidBitmap(int width, int height, int color) {
+        Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        bmp.eraseColor(color);
+        return bmp;
     }
 
     private Context system(boolean night) {

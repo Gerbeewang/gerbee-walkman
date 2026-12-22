@@ -83,6 +83,27 @@ public class UiScreenshotTest {
         renderScreens("dark-320x568", MusicTheme.Mode.DARK, 320, 568);
     }
 
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-notnight-xhdpi")
+    public void renderCustomWallpaperPhone() throws Exception {
+        Context application = RuntimeEnvironment.getApplication();
+        MusicTheme.Mode previous = MusicTheme.preference(application);
+        Bitmap customWall = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888);
+        Canvas wallCanvas = new Canvas(customWall);
+        new SpecimenArtwork(2).setBounds(0, 0, 360, 640);
+        SpecimenArtwork art = new SpecimenArtwork(2);
+        art.setBounds(0, 0, 360, 640);
+        art.draw(wallCanvas);
+        try {
+            MusicTheme.saveCustomWallpaperBitmap(application, customWall);
+            renderThemedScreens("custom-393x852", MusicTheme.Mode.CUSTOM, 393, 852);
+        } finally {
+            customWall.recycle();
+            MusicTheme.clearCustomWallpaper(application);
+            MusicTheme.setPreference(application, previous);
+        }
+    }
+
     private void renderScreens(String size, MusicTheme.Mode mode, int widthDp, int heightDp) throws Exception {
         Context application = RuntimeEnvironment.getApplication();
         MusicTheme.Mode previous = MusicTheme.preference(application);
@@ -114,10 +135,17 @@ public class UiScreenshotTest {
             assertFalse("The fixture must start without credentials",
                     new CredentialStore(activity).load().isComplete());
             ViewGroup root = (ViewGroup) field(activity, "root");
-            assertEquals("Explicit choice must override the opposite system theme",
-                    mode == MusicTheme.Mode.DARK, MusicTheme.palette(activity).dark);
-            assertEquals("The activity host must use the selected palette",
-                    MusicTheme.palette(activity).BG, ((ColorDrawable) root.getBackground()).getColor());
+            if (mode == MusicTheme.Mode.CUSTOM) {
+                assertTrue("Custom mode must activate the custom wallpaper palette",
+                        MusicTheme.palette(activity).customWallpaper);
+                assertTrue("Custom mode must install WallpaperDrawable on root",
+                        root.getBackground() instanceof MusicTheme.WallpaperDrawable);
+            } else {
+                assertEquals("Explicit choice must override the opposite system theme",
+                        mode == MusicTheme.Mode.DARK, MusicTheme.palette(activity).dark);
+                assertEquals("The activity host must use the selected palette",
+                        MusicTheme.palette(activity).BG, ((ColorDrawable) root.getBackground()).getColor());
+            }
             render(root, "login-" + size, widthDp, heightDp);
 
             invoke(activity, "showMain", new Class<?>[0]);
@@ -193,11 +221,13 @@ public class UiScreenshotTest {
             assertNotNull("Settings must expose the user's theme preference", themePicker);
             View checkUpdate = root.findViewWithTag("check_update");
             assertNotNull("Settings must expose the in-app update button", checkUpdate);
+            View uploadWallpaper = root.findViewWithTag("upload_wallpaper");
+            assertNotNull("Settings must expose the custom wallpaper upload button", uploadWallpaper);
             render(root, "settings-" + size, widthDp, heightDp);
             assertTrue(themePicker.performClick());
             AlertDialog pickerDialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull("Theme preference must open a native selection dialog", pickerDialog);
-            assertEquals("Dark, light and system must all be available", 3,
+            assertEquals("Dark, light, system and custom image must all be available", 4,
                     pickerDialog.getListView().getAdapter().getCount());
             pickerDialog.dismiss();
         } finally {

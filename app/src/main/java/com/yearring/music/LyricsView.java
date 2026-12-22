@@ -38,7 +38,7 @@ public final class LyricsView extends FrameLayout {
     public LyricsView(Context context) {
         super(context);
         theme = MusicTheme.palette(context);
-        setBackgroundColor(theme.BG);
+        MusicTheme.applyRootBackground(this);
         scroll = new LyricsScrollView(context);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);

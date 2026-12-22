@@ -9,9 +9,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -39,6 +41,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.text.Collator;
 import java.time.Instant;
@@ -108,6 +112,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private int smartModeGeneration;
     private SongSortMode songSortMode = SongSortMode.ADDED_DESC;
     private static final int REQ_INSTALL_PERMISSION = 2001;
+    private static final int REQ_PICK_WALLPAPER = 2002;
     private final AppUpdater updater = new AppUpdater();
     private Dialog updateProgressDialog;
     private AtomicBoolean activeUpdateCancel;
@@ -153,7 +158,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         config = credentials.load();
         images = new ImageLoader(config.baseUrl);
         root = new FrameLayout(this);
-        root.setBackgroundColor(PAPER);
+        MusicTheme.applyRootBackground(root);
         setContentView(root);
         MusicTheme.applyWindow(getWindow(), root);
         bindService(new Intent(this, PlaybackService.class), connection, Context.BIND_AUTO_CREATE);
@@ -308,7 +313,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout nav = row(0);
         nav.setGravity(Gravity.CENTER);
         nav.setPadding(dp(12), dp(6), dp(12), dp(4));
-        nav.setBackgroundColor(PAPER);
+        nav.setBackgroundColor(theme.customWallpaper
+                ? Color.argb(theme.dark ? 178 : 196, Color.red(PAPER), Color.green(PAPER), Color.blue(PAPER))
+                : PAPER);
         shell.addView(nav, matchHeight(72));
         String[] labels = {"发现", "曲库", "收藏", "设置"};
         MusicIcon.Kind[] icons = {MusicIcon.Kind.DISCOVER, MusicIcon.Kind.LIBRARY,
@@ -401,8 +408,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         LinearLayout hero = row(12);
         hero.setGravity(Gravity.CENTER_VERTICAL);
         hero.setPadding(dp(22), dp(24), dp(18), dp(24));
-        GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                theme.dark ? new int[]{0xFF28483D, 0xFF182C2C} : new int[]{0xFFDCF0DF, 0xFFE8F2E9});
+        int[] heroColors = theme.customWallpaper
+                ? (theme.dark ? new int[]{0xC228483D, 0xBA182C2C} : new int[]{0xCCDCF0DF, 0xCCE8F2E9})
+                : (theme.dark ? new int[]{0xFF28483D, 0xFF182C2C} : new int[]{0xFFDCF0DF, 0xFFE8F2E9});
+        GradientDrawable gradient = new GradientDrawable(GradientDrawable.Orientation.TL_BR, heroColors);
         gradient.setCornerRadius(dp(24));
         hero.setBackground(gradient);
         LinearLayout copy = column(0);
@@ -788,6 +797,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
         page.addView(appearance, matchWrap());
         addTopMargin(appearance, 24);
 
+        addWallpaperSettingsCard(page);
+
         LinearLayout server = settingsCard("当前服务器", config.baseUrl + "\n" + (config.apiKey ? "API Key 登录" : config.username));
         page.addView(server, matchWrap());
         addTopMargin(server, 14);
@@ -854,18 +865,200 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     private void showThemePicker() {
         MusicTheme.Mode[] modes = MusicTheme.Mode.values();
-        String[] labels = {"深色", "浅色", "跟随系统"};
+        String[] labels = {"深色", "浅色", "跟随系统", "自定义图片"};
         new AlertDialog.Builder(this)
                 .setTitle("外观主题")
                 .setSingleChoiceItems(labels, MusicTheme.preference(this).ordinal(), (dialog, which) -> {
                     dialog.dismiss();
                     MusicTheme.Mode selected = modes[which];
+                    if (selected == MusicTheme.Mode.CUSTOM && !MusicTheme.hasCustomWallpaper(this)) {
+                        launchWallpaperPicker();
+                        return;
+                    }
                     if (selected == MusicTheme.preference(this)) return;
                     MusicTheme.setPreference(this, selected);
                     recreate();
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void addWallpaperSettingsCard(LinearLayout page) {
+        LinearLayout card = column(0);
+        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        card.setBackground(round(CARD, 22));
+        page.addView(card, matchWrap());
+        addTopMargin(card, 14);
+
+        boolean hasImage = MusicTheme.hasCustomWallpaper(this);
+        boolean active = MusicTheme.isCustomWallpaperActive(this);
+
+        LinearLayout headerRow = row(14);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleBox = column(0);
+        titleBox.addView(text("自定义背景图片", 16, INK, Typeface.BOLD), matchWrap());
+        String summary = active
+                ? ("已启用 · " + MusicTheme.customStyleLabel(this) + " · 遮罩 " + MusicTheme.scrimPercent(this) + "%")
+                : (hasImage ? "已保存自定义图片 · 点击可启用或更换" : "从相册上传图片作为全局与播放器背景");
+        TextView subtitleView = text(summary, 13, MUTED, Typeface.NORMAL);
+        subtitleView.setSingleLine(false);
+        subtitleView.setMaxLines(2);
+        titleBox.addView(subtitleView, matchWrap());
+        addTopMargin(subtitleView, 5);
+        headerRow.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (hasImage) {
+            Bitmap previewBitmap = MusicTheme.loadWallpaperBitmap(this);
+            if (previewBitmap != null) {
+                FrameLayout thumbFrame = artworkFrame(56);
+                ImageView thumb = artworkImage();
+                thumb.setImageBitmap(previewBitmap);
+                thumbFrame.addView(thumb, match());
+                headerRow.addView(thumbFrame, size(dp(56), dp(56)));
+            }
+        }
+        card.addView(headerRow, matchWrap());
+
+        LinearLayout actionsRow = row(10);
+        Button uploadButton = smallButton(hasImage ? "更换图片" : "上传背景图片");
+        uploadButton.setTag("upload_wallpaper");
+        uploadButton.setTextColor(ACCENT);
+        uploadButton.setOnClickListener(v -> launchWallpaperPicker());
+        actionsRow.addView(uploadButton, new LinearLayout.LayoutParams(0, dp(42), 1f));
+
+        if (hasImage && !active) {
+            Button enableButton = smallButton("启用当前图片");
+            enableButton.setOnClickListener(v -> {
+                MusicTheme.setPreference(this, MusicTheme.Mode.CUSTOM);
+                recreate();
+            });
+            actionsRow.addView(enableButton, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        }
+
+        if (active) {
+            Button styleButton = smallButton("色调：" + MusicTheme.customStyleLabel(this));
+            styleButton.setTag("custom_style_picker");
+            styleButton.setOnClickListener(v -> showCustomStylePicker());
+            actionsRow.addView(styleButton, new LinearLayout.LayoutParams(0, dp(42), 1.15f));
+        }
+
+        if (hasImage) {
+            Button clearButton = smallButton("移除");
+            clearButton.setOnClickListener(v -> new AlertDialog.Builder(this)
+                    .setTitle("移除自定义背景图片？")
+                    .setMessage("移除后将删除本机保存的背景图片，并恢复默认深色主题。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("移除", (d, w) -> {
+                        MusicTheme.clearCustomWallpaper(this);
+                        toast("已移除自定义背景图片");
+                        recreate();
+                    })
+                    .show());
+            actionsRow.addView(clearButton, size(dp(64), dp(42)));
+        }
+        card.addView(actionsRow, matchHeight(44));
+        addTopMargin(actionsRow, 14);
+
+        if (active) {
+            int minScrim = MusicTheme.minScrimPercent();
+            int maxScrim = MusicTheme.maxScrimPercent();
+            int currentScrim = MusicTheme.scrimPercent(this);
+            TextView scrimLabel = text("背景遮罩浓度：" + currentScrim + "%", 13, MUTED, Typeface.NORMAL);
+            card.addView(scrimLabel, matchWrap());
+            addTopMargin(scrimLabel, 14);
+
+            SeekBar scrimSeek = new SeekBar(this);
+            scrimSeek.setContentDescription("背景遮罩浓度");
+            scrimSeek.setMax(maxScrim - minScrim);
+            scrimSeek.setProgress(currentScrim - minScrim);
+            scrimSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override
+                public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                    int percent = minScrim + progress;
+                    scrimLabel.setText("背景遮罩浓度：" + percent + "%");
+                    subtitleView.setText("已启用 · " + MusicTheme.customStyleLabel(MainActivity.this)
+                            + " · 遮罩 " + percent + "%");
+                    if (fromUser) {
+                        MusicTheme.setScrimPercent(MainActivity.this, percent);
+                        if (root.getBackground() instanceof MusicTheme.WallpaperDrawable wallpaper) {
+                            wallpaper.updateScrim(theme.dark, percent);
+                        }
+                    }
+                }
+
+                @Override
+                public void onStartTrackingTouch(SeekBar bar) {
+                }
+
+                @Override
+                public void onStopTrackingTouch(SeekBar bar) {
+                }
+            });
+            card.addView(scrimSeek, matchHeight(40));
+            addTopMargin(scrimSeek, 4);
+        }
+    }
+
+    private void showCustomStylePicker() {
+        MusicTheme.CustomStyle[] styles = MusicTheme.CustomStyle.values();
+        String[] labels = {
+                "自动适配（根据图片明暗自动选择）",
+                "深色玻璃（浅色文字）",
+                "浅色玻璃（深色文字）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("自定义背景卡片与文字色调")
+                .setSingleChoiceItems(labels, MusicTheme.customStyle(this).ordinal(), (dialog, which) -> {
+                    dialog.dismiss();
+                    MusicTheme.CustomStyle selected = styles[which];
+                    if (selected == MusicTheme.customStyle(this)) return;
+                    MusicTheme.setCustomStyle(this, selected);
+                    recreate();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void launchWallpaperPicker() {
+        Intent openDoc = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*");
+        try {
+            startActivityForResult(openDoc, REQ_PICK_WALLPAPER);
+        } catch (RuntimeException primaryError) {
+            try {
+                Intent getContent = new Intent(Intent.ACTION_GET_CONTENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("image/*");
+                startActivityForResult(Intent.createChooser(getContent, "选择背景图片"), REQ_PICK_WALLPAPER);
+            } catch (RuntimeException fallbackError) {
+                message("无法打开相册", "未找到系统图片选择器，请检查系统文件管理组件是否可用。");
+            }
+        }
+    }
+
+    private void handlePickedWallpaper(Uri imageUri) {
+        if (imageUri == null) return;
+        toast("正在处理背景图片…");
+        Context appContext = getApplicationContext();
+        io.execute(() -> {
+            try (InputStream stream = appContext.getContentResolver().openInputStream(imageUri)) {
+                MusicTheme.saveCustomWallpaper(appContext, stream);
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    toast("已应用自定义背景图片");
+                    recreate();
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    String detail = error instanceof IOException && Compat.isNotBlank(error.getMessage())
+                            ? error.getMessage()
+                            : "无法读取所选图片，请选择 JPG、PNG 或 WebP 格式的图片";
+                    message("设置背景失败", detail);
+                });
+            }
+        });
     }
 
     private void checkForUpdates(Button trigger) {
@@ -1053,6 +1246,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_WALLPAPER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                handlePickedWallpaper(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQ_INSTALL_PERMISSION && pendingInstallApk != null) {
             File apk = pendingInstallApk;
             if (AppUpdater.canInstallPackages(this)) {
@@ -1757,7 +1956,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         Song song = playback.current();
         Dialog dialog = new Dialog(this, MusicTheme.themeResId(this));
         FrameLayout host = new FrameLayout(this);
-        host.setBackgroundColor(PAPER);
+        MusicTheme.applyRootBackground(host);
         NowPlayingView player = new NowPlayingView(this, new NowPlayingView.Actions() {
             @Override public void close() { dialog.dismiss(); }
             @Override public void more() {

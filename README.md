@@ -6,14 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.0.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.0.1.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.1.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.1.1.sha256.txt` 核对文件 SHA-256 校验值。
 - **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`2.0.1`（versionCode 16，新增应用内自动更新、移除车载蓝牙诊断）
+- 版本：`2.1.1`（versionCode 17，新增自定义图片外观主题）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -27,7 +27,13 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 收藏本地缓存、服务器封面、可拖动播放进度条
 - 网络收音机搜索和播放
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
+- 深色、浅色、跟随系统与**自定义图片外观**（支持从相册上传背景图、深浅毛玻璃色调与实时遮罩浓度调节）
 - 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 2.1.1：自定义图片外观主题
+
+- 外观主题新增「自定义图片」：用户可直接从手机相册或文件选择器上传任意图片作为主界面、全屏播放器及歌词页背景（无需额外授予全局相册读取权限，图片仅保存在应用本机私有目录）。
+- 自动完成 EXIF 方向校正与安全缩放，按图片平均亮度智能匹配深色/浅色毛玻璃卡片与高对比度文字，并支持在设置页手动切换「自动适配 / 深色玻璃 / 浅色玻璃」、实时拖动调节「背景遮罩浓度（10%–85%）」、随时更换或一键移除自定义背景。
 
 ## 2.0.1：应用内直接更新与精简设置
 
