@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -16,9 +17,11 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -43,6 +46,7 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.text.Collator;
 import java.time.Instant;
@@ -125,6 +129,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private static final int REQ_PICK_WALLPAPER = 2002;
     private final AppUpdater updater = new AppUpdater();
     private Dialog updateProgressDialog;
+    private Dialog supportAuthorDialog;
     private AtomicBoolean activeUpdateCancel;
     private File pendingInstallApk;
 
@@ -1355,6 +1360,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
             });
         });
 
+        Button supportAuthor = secondaryButton("请作者喝杯咖啡");
+        supportAuthor.setTag("support_author");
+        page.addView(supportAuthor, matchHeight(56));
+        addTopMargin(supportAuthor, 12);
+        supportAuthor.setOnClickListener(view -> showSupportAuthorDialog());
+
         Button checkUpdate = secondaryButton("检查更新");
         checkUpdate.setTag("check_update");
         page.addView(checkUpdate, matchHeight(56));
@@ -1392,6 +1403,166 @@ public final class MainActivity extends Activity implements PlaybackService.List
         about.setGravity(Gravity.CENTER);
         page.addView(about, matchWrap());
         addTopMargin(about, 24);
+    }
+
+    private void showSupportAuthorDialog() {
+        if (supportAuthorDialog != null && supportAuthorDialog.isShowing()) {
+            supportAuthorDialog.dismiss();
+        }
+        Dialog dialog = new Dialog(this, MusicTheme.themeResId(this));
+        FrameLayout host = new FrameLayout(this);
+        MusicTheme.applyRootBackground(host);
+
+        LinearLayout container = column(0);
+        host.addView(container, match());
+
+        LinearLayout topBar = row(10);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(dp(18), dp(14), dp(18), dp(10));
+        Button back = smallButton("← 返回");
+        back.setTag("support_close");
+        back.setOnClickListener(v -> dialog.dismiss());
+        topBar.addView(back, size(dp(84), dp(40)));
+        TextView heading = text("请作者喝杯咖啡", 20, INK, Typeface.BOLD);
+        topBar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        container.addView(topBar, matchWrap());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
+        LinearLayout body = column(0);
+        body.setPadding(dp(20), dp(8), dp(20), dp(32));
+        scroll.addView(body, matchWrap());
+        container.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        TextView intro = text(
+                "如果 Gerbee随身听 对你有帮助，欢迎请作者喝杯咖啡。支持完全自愿，所有功能永久免费开放。\n"
+                        + "本机扫码可点击二维码下方的「保存到相册」，再打开微信或支付宝扫一扫选择相册识别。",
+                14, MUTED, Typeface.NORMAL);
+        intro.setSingleLine(false);
+        intro.setMaxLines(6);
+        body.addView(intro, matchWrap());
+
+        LinearLayout wechatCard = buildQrCard(
+                "微信支付",
+                R.drawable.qr_wechat_pay,
+                "qr_wechat",
+                "Gerbee-WeChatPay-QR.jpg"
+        );
+        body.addView(wechatCard, matchWrap());
+        addTopMargin(wechatCard, 18);
+
+        LinearLayout alipayCard = buildQrCard(
+                "支付宝",
+                R.drawable.qr_alipay,
+                "qr_alipay",
+                "Gerbee-Alipay-QR.jpg"
+        );
+        body.addView(alipayCard, matchWrap());
+        addTopMargin(alipayCard, 18);
+
+        supportAuthorDialog = dialog;
+        dialog.setContentView(host);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            MusicTheme.applyWindow(window, host);
+        }
+        dialog.setOnDismissListener(ignored -> {
+            if (supportAuthorDialog == dialog) {
+                supportAuthorDialog = null;
+            }
+        });
+        dialog.show();
+        if (window != null) {
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
+    }
+
+    private LinearLayout buildQrCard(String channelName, int drawableRes, String imageTag, String saveFileName) {
+        LinearLayout card = column(0);
+        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        card.setBackground(round(CARD, 24));
+
+        TextView label = text(channelName, 17, INK, Typeface.BOLD);
+        label.setGravity(Gravity.CENTER);
+        card.addView(label, matchWrap());
+
+        ImageView qrImage = new ImageView(this);
+        qrImage.setTag(imageTag);
+        qrImage.setContentDescription(channelName + "收款二维码");
+        qrImage.setImageResource(drawableRes);
+        qrImage.setAdjustViewBounds(true);
+        qrImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qrImage.setBackground(round(Color.WHITE, 18));
+        qrImage.setClipToOutline(true);
+        LinearLayout.LayoutParams qrParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        qrParams.topMargin = dp(14);
+        card.addView(qrImage, qrParams);
+
+        Button saveBtn = smallButton("保存" + channelName + "收款码到相册");
+        saveBtn.setTextColor(ACCENT);
+        saveBtn.setOnClickListener(v -> saveQrToGallery(drawableRes, saveFileName, channelName));
+        card.addView(saveBtn, matchHeight(44));
+        addTopMargin(saveBtn, 14);
+        return card;
+    }
+
+    private void saveQrToGallery(int drawableRes, String fileName, String channelName) {
+        if (Build.VERSION.SDK_INT < 29) {
+            toast("请直接截屏保存，然后在" + channelName + "扫一扫中选择相册识别");
+            return;
+        }
+        Context appContext = getApplicationContext();
+        io.execute(() -> {
+            Uri inserted = null;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, fileName);
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + "/GerbeeWalkman");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                inserted = appContext.getContentResolver()
+                        .insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (inserted == null) {
+                    throw new IOException("无法写入系统相册");
+                }
+                try (InputStream in = appContext.getResources().openRawResource(drawableRes);
+                     OutputStream out = appContext.getContentResolver().openOutputStream(inserted)) {
+                    if (out == null) throw new IOException("无法打开相册输出流");
+                    byte[] buffer = new byte[16 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                    }
+                    out.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                appContext.getContentResolver().update(inserted, done, null, null);
+                main.post(() -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                        toast(channelName + "收款码已保存到系统相册");
+                    }
+                });
+            } catch (Exception error) {
+                if (inserted != null) {
+                    try {
+                        appContext.getContentResolver().delete(inserted, null, null);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                main.post(() -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                        toast("保存失败，可直接截屏后使用" + channelName + "扫码");
+                    }
+                });
+            }
+        });
     }
 
     private void showThemePicker() {
@@ -2731,6 +2902,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     protected void onDestroy() {
         if (activeUpdateCancel != null) activeUpdateCancel.set(true);
         if (updateProgressDialog != null) updateProgressDialog.dismiss();
+        if (supportAuthorDialog != null) supportAuthorDialog.dismiss();
         if (playerDialog != null) playerDialog.dismiss();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.removeListener(this);

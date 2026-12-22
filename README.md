@@ -6,14 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.2.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.2.1.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-3.0.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-3.0.0.sha256.txt` 核对文件 SHA-256 校验值。
 - **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`2.2.1`（versionCode 19，修复曲库音乐文件夹与服务器歌单浏览）
+- 版本：`3.0.0`（versionCode 20，**大版本重要更新，强烈建议升级**）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -29,6 +29,13 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
 - 深色、浅色、跟随系统与**自定义图片外观**（支持从相册上传背景图、深浅毛玻璃色调与实时遮罩浓度调节）
 - 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 3.0.0：大版本重要更新（强烈建议升级）
+
+> **大版本重要更新！强烈建议所有旧版用户升级至 3.0.0。**
+> 集成了近期全部核心升级与关键修复（包括应用内 GitHub 一键覆盖更新、自定义图片毛玻璃外观主题、顺序/随机/单曲循环三大播放模式重构、服务器多级真实音乐文件夹与服务器歌单完整支持），因此版本号正式跃升至 **3.0.0**。
+
+- 在「设置 → 测试服务器连接」下方新增**「请作者喝杯咖啡」**支持通道，点击后完整展示微信支付与支付宝收款二维码，并支持一键保存二维码到系统相册以便本机直接扫码（支持完全自愿，所有功能永久免费开放）。
 
 ## 2.2.1：修复曲库音乐文件夹与服务器歌单
 

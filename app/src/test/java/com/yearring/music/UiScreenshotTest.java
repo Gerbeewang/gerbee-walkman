@@ -221,9 +221,25 @@ public class UiScreenshotTest {
             assertNotNull("Settings must expose the user's theme preference", themePicker);
             View checkUpdate = root.findViewWithTag("check_update");
             assertNotNull("Settings must expose the in-app update button", checkUpdate);
+            View supportAuthor = root.findViewWithTag("support_author");
+            assertNotNull("Settings must expose the Buy Author a Coffee entry below server test", supportAuthor);
             View uploadWallpaper = root.findViewWithTag("upload_wallpaper");
             assertNotNull("Settings must expose the custom wallpaper upload button", uploadWallpaper);
             render(root, "settings-" + size, widthDp, heightDp);
+
+            assertTrue(supportAuthor.performClick());
+            android.app.Dialog supportDialog = (android.app.Dialog) field(activity, "supportAuthorDialog");
+            assertNotNull("Support Author button must open the QR showcase dialog", supportDialog);
+            assertTrue(supportDialog.isShowing());
+            View supportRoot = supportDialog.getWindow().getDecorView();
+            ImageView wechatQr = supportRoot.findViewWithTag("qr_wechat");
+            ImageView alipayQr = supportRoot.findViewWithTag("qr_alipay");
+            assertNotNull("WeChat Pay QR must be shown", wechatQr);
+            assertNotNull("Alipay QR must be shown", alipayQr);
+            assertNotNull(wechatQr.getDrawable());
+            assertNotNull(alipayQr.getDrawable());
+            render(supportRoot, "support-author-" + size, widthDp, heightDp);
+            supportDialog.dismiss();
             assertTrue(themePicker.performClick());
             AlertDialog pickerDialog = ShadowAlertDialog.getLatestAlertDialog();
             assertNotNull("Theme preference must open a native selection dialog", pickerDialog);
