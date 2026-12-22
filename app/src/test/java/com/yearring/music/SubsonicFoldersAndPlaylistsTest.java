@@ -3,14 +3,17 @@ package com.yearring.music;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import org.junit.After;
@@ -24,11 +27,14 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.AbstractExecutorService;
@@ -50,28 +56,201 @@ public class SubsonicFoldersAndPlaylistsTest {
     }
 
     @Test
-    public void singleRootFilesystemServerUnwrapsIntoRealSubfoldersWithoutMixingSongs() throws Exception {
+    public void multiRootLibrariesShowOnlyRootFolderNamesAndFlattenSongsInside() throws Exception {
+        List<String> calls = new ArrayList<>();
+        server = new LoopbackSubsonicServer(uri -> {
+            calls.add(uri);
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"musicFolders\":{\"musicFolder\":["
+                        + "{\"id\":1,\"name\":\"华语流行\"},"
+                        + "{\"id\":2,\"name\":\"纯音乐\"}"
+                        + "]}}}";
+            }
+            if (uri.contains("/getIndexes.view")) {
+                // Even if getIndexes returns artists, multi-root browsing must NEVER use it to show artist folders.
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"indexes\":{\"index\":[{\"name\":\"Z\",\"artist\":[{\"id\":99,\"name\":\"周杰伦\",\"albumCount\":10}]}]}}}";
+            }
+            if (uri.contains("/search3.view") && uri.contains("musicFolderId=1")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"s1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\",\"path\":\"周杰伦/叶惠美/晴天.flac\"},"
+                        + "{\"id\":\"s2\",\"title\":\"十年\",\"artist\":\"陈奕迅\",\"album\":\"黑白灰\",\"path\":\"陈奕迅/黑白灰/十年.flac\"}"
+                        + "]}}}";
+            }
+            if (uri.contains("/search3.view") && uri.contains("musicFolderId=2")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"s3\",\"title\":\"Summer\",\"artist\":\"久石让\",\"album\":\"菊次郎的夏天\",\"path\":\"久石让/Summer.flac\"}"
+                        + "]}}}";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView roots = client.browseRootFolders();
+        assertEquals(2, roots.folders.size());
+        assertEquals("华语流行", roots.folders.get(0).title);
+        assertEquals("纯音乐", roots.folders.get(1).title);
+        assertTrue(roots.songs.isEmpty());
+
+        SubsonicClient.FolderView pop = client.openFolderEntry(roots.folders.get(0));
+        assertTrue("Opening a root folder must never show artist/album subfolders", pop.folders.isEmpty());
+        assertEquals(2, pop.songs.size());
+        assertEquals("晴天", pop.songs.get(0).title);
+        assertEquals("十年", pop.songs.get(1).title);
+        assertFalse("Must not call getIndexes when search3 returns folder songs",
+                calls.stream().anyMatch(u -> u.contains("/getIndexes.view")));
+
+        SubsonicClient.FolderView instrumental = client.openFolderEntry(roots.folders.get(1));
+        assertTrue(instrumental.folders.isEmpty());
+        assertEquals(1, instrumental.songs.size());
+        assertEquals("Summer", instrumental.songs.get(0).title);
+    }
+
+    @Test
+    public void singleMountWithRealDiskPathsListsOnlyRootFoldersAndFlattensNestedSongs() throws Exception {
+        server = new LoopbackSubsonicServer(uri -> {
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"a1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\","
+                        + "\"path\":\"/volume1/music/我的华语/周杰伦 - 晴天.flac\"},"
+                        + "{\"id\":\"a2\",\"title\":\"夜曲\",\"artist\":\"周杰伦\",\"album\":\"十一月的萧邦\","
+                        + "\"path\":\"/volume1/music/我的华语/十一月的萧邦/夜曲.flac\"},"
+                        + "{\"id\":\"b1\",\"title\":\"卡农\",\"artist\":\"Pachelbel\",\"album\":\"Canon\","
+                        + "\"path\":\"/volume1/music/轻音乐收藏/卡农.flac\"}"
+                        + "]}}}";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView top = client.browseRootFolders();
+        assertEquals("", top.hint);
+        assertEquals(2, top.folders.size());
+        assertEquals("我的华语", top.folders.get(0).title);
+        assertEquals("2 首歌", top.folders.get(0).subtitle);
+        assertEquals("轻音乐收藏", top.folders.get(1).title);
+        assertEquals("1 首歌", top.folders.get(1).subtitle);
+
+        SubsonicClient.FolderView chinese = client.openFolderEntry(top.folders.get(0));
+        assertTrue("Nested subfolders inside root folder must be flattened", chinese.folders.isEmpty());
+        assertEquals(2, chinese.songs.size());
+        assertEquals("晴天", chinese.songs.get(0).title);
+        assertEquals("夜曲", chinese.songs.get(1).title);
+    }
+
+    @Test
+    public void singleMountTagServerWithRelativePathsUsesDiskRootsInsteadOfArtistIndexes() throws Exception {
         server = new LoopbackSubsonicServer(uri -> {
             if (uri.contains("/getMusicFolders.view")) {
                 return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
-                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"music\"}}}}";
             }
             if (uri.contains("/getIndexes.view")) {
+                // Tag-mode Gonic/LMS returns Artists in getIndexes; client must NOT render these as folders!
                 return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"indexes\":{\"index\":["
+                        + "{\"name\":\"B\",\"artist\":[{\"id\":11,\"name\":\"Beyond\",\"albumCount\":4}]},"
+                        + "{\"name\":\"Z\",\"artist\":[{\"id\":12,\"name\":\"周杰伦\",\"albumCount\":12}]}"
+                        + "]}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"9001\",\"title\":\"一路向北\",\"artist\":\"周杰伦\",\"album\":\"J III\",\"path\":\"车载嗨曲/周杰伦/一路向北.mp3\"},"
+                        + "{\"id\":\"9002\",\"title\":\"海阔天空\",\"artist\":\"Beyond\",\"album\":\"乐与怒\",\"path\":\"粤语老歌/海阔天空.flac\"}"
+                        + "]}}}";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView root = client.browseRootFolders();
+        assertEquals(2, root.folders.size());
+        assertEquals("车载嗨曲", root.folders.get(0).title);
+        assertEquals("粤语老歌", root.folders.get(1).title);
+
+        SubsonicClient.FolderView carSongs = client.openFolderEntry(root.folders.get(0));
+        assertTrue(carSongs.folders.isEmpty());
+        assertEquals(1, carSongs.songs.size());
+        assertEquals("一路向北", carSongs.songs.get(0).title);
+    }
+
+    @Test
+    public void navidromeSimulatedArtistAlbumPathsNeverCreateFakeArtistFolders() throws Exception {
+        server = new LoopbackSubsonicServer(uri -> {
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
+                        + "\"searchResult3\":{\"song\":["
+                        + "{\"id\":\"n1\",\"title\":\"千里之外\",\"artist\":\"周杰伦 / 费玉清\","
+                        + "\"displayAlbumArtist\":\"周杰伦\",\"album\":\"依然范特西\","
+                        + "\"path\":\"周杰伦/依然范特西/05 - 千里之外.flac\"},"
+                        + "{\"id\":\"n2\",\"title\":\"合集金曲\",\"artist\":\"群星\",\"album\":\"2025精选\","
+                        + "\"path\":\"Compilations/2025精选/01 - 合集金曲.mp3\"}"
+                        + "]}}}";
+            }
+            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
+        });
+
+        SubsonicClient client = new SubsonicClient(
+                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
+        SubsonicClient.FolderView root = client.browseRootFolders();
+        assertEquals("Must show only the 1 configured root library, never fake artist folders",
+                1, root.folders.size());
+        assertEquals("Music Library", root.folders.get(0).title);
+        assertTrue(root.hint.contains("Report Real Path"));
+
+        SubsonicClient.FolderView opened = client.openFolderEntry(root.folders.get(0));
+        assertTrue(opened.folders.isEmpty());
+        assertEquals(2, opened.songs.size());
+    }
+
+    @Test
+    public void legacyFilesystemServerWithoutSearch3ListsRootFoldersAndFlattensSubdirectories() throws Exception {
+        server = new LoopbackSubsonicServer(uri -> {
+            if (uri.contains("/getMusicFolders.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\","
+                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
+            }
+            if (uri.contains("/search3.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\",\"searchResult3\":{}}}";
+            }
+            if (uri.contains("/getIndexes.view")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\","
                         + "\"indexes\":{\"index\":["
                         + "{\"name\":\"C\",\"artist\":[{\"id\":101,\"name\":\"车载嗨曲\"}]},"
                         + "{\"name\":\"Y\",\"artist\":[{\"id\":102,\"name\":\"粤语老歌\"}]}"
                         + "]}}}";
             }
             if (uri.contains("/getMusicDirectory.view") && uri.contains("id=101")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\","
                         + "\"directory\":{\"id\":101,\"name\":\"车载嗨曲\",\"child\":["
                         + "{\"id\":201,\"title\":\"2026精选\",\"isDir\":true},"
                         + "{\"id\":9001,\"title\":\"一路向北\",\"artist\":\"周杰伦\",\"isDir\":false,\"duration\":295}"
                         + "]}}}";
             }
+            if (uri.contains("/getMusicDirectory.view") && uri.contains("id=201")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\","
+                        + "\"directory\":{\"id\":201,\"name\":\"2026精选\",\"child\":["
+                        + "{\"id\":9003,\"title\":\"夜的第七章\",\"artist\":\"周杰伦\",\"isDir\":false,\"duration\":228}"
+                        + "]}}}";
+            }
             if (uri.contains("/getMusicDirectory.view") && uri.contains("id=102")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"gonic\","
+                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"subsonic\","
                         + "\"directory\":{\"id\":102,\"name\":\"粤语老歌\",\"child\":["
                         + "{\"id\":9002,\"title\":\"海阔天空\",\"artist\":\"Beyond\",\"isDir\":false,\"duration\":326}"
                         + "]}}}";
@@ -85,102 +264,16 @@ public class SubsonicFoldersAndPlaylistsTest {
         assertEquals(2, root.folders.size());
         assertEquals("车载嗨曲", root.folders.get(0).title);
         assertEquals("粤语老歌", root.folders.get(1).title);
-        assertTrue("Root should list folders instead of mixing all songs", root.songs.isEmpty());
 
         SubsonicClient.FolderView carDir = client.openFolderEntry(root.folders.get(0));
-        assertEquals("车载嗨曲", carDir.title);
-        assertEquals(1, carDir.folders.size());
-        assertEquals("2026精选", carDir.folders.get(0).title);
-        assertEquals(1, carDir.songs.size());
-        assertEquals("9001", carDir.songs.get(0).id);
+        assertTrue("All songs inside root folder and nested subfolders must be flattened", carDir.folders.isEmpty());
+        assertEquals(2, carDir.songs.size());
         assertEquals("一路向北", carDir.songs.get(0).title);
-
-        SubsonicClient.FolderView cantoneseDir = client.openFolderEntry(root.folders.get(1));
-        assertEquals(1, cantoneseDir.songs.size());
-        assertEquals("9002", cantoneseDir.songs.get(0).id);
-        assertEquals("海阔天空", cantoneseDir.songs.get(0).title);
+        assertEquals("夜的第七章", carDir.songs.get(1).title);
     }
 
     @Test
-    public void multiRootLibrariesStaySeparatedAndUseScopedSearch3() throws Exception {
-        server = new LoopbackSubsonicServer(uri -> {
-            if (uri.contains("/getMusicFolders.view")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
-                        + "\"musicFolders\":{\"musicFolder\":["
-                        + "{\"id\":1,\"name\":\"华语流行\"},"
-                        + "{\"id\":2,\"name\":\"纯音乐\"}"
-                        + "]}}}";
-            }
-            if (uri.contains("/search3.view") && uri.contains("musicFolderId=1")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
-                        + "\"searchResult3\":{\"song\":["
-                        + "{\"id\":\"s1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"叶惠美\"}"
-                        + "]}}}";
-            }
-            if (uri.contains("/search3.view") && uri.contains("musicFolderId=2")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
-                        + "\"searchResult3\":{\"song\":["
-                        + "{\"id\":\"s2\",\"title\":\"Summer\",\"artist\":\"久石让\",\"album\":\"菊次郎的夏天\"}"
-                        + "]}}}";
-            }
-            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
-        });
-
-        SubsonicClient client = new SubsonicClient(
-                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
-        SubsonicClient.FolderView roots = client.browseRootFolders();
-        assertEquals(2, roots.folders.size());
-        assertEquals("华语流行", roots.folders.get(0).title);
-        assertEquals("纯音乐", roots.folders.get(1).title);
-
-        SubsonicClient.FolderView pop = client.openFolderEntry(roots.folders.get(0));
-        assertEquals(1, pop.songs.size());
-        assertEquals("晴天", pop.songs.get(0).title);
-
-        SubsonicClient.FolderView instrumental = client.openFolderEntry(roots.folders.get(1));
-        assertEquals(1, instrumental.songs.size());
-        assertEquals("Summer", instrumental.songs.get(0).title);
-    }
-
-    @Test
-    public void navidromeRealDiskPathsStripSharedMountPrefixAndBuildFolderHierarchy() throws Exception {
-        server = new LoopbackSubsonicServer(uri -> {
-            if (uri.contains("/getMusicFolders.view")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
-                        + "\"musicFolders\":{\"musicFolder\":{\"id\":1,\"name\":\"Music Library\"}}}}";
-            }
-            if (uri.contains("/search3.view")) {
-                return "{\"subsonic-response\":{\"status\":\"ok\",\"type\":\"navidrome\","
-                        + "\"searchResult3\":{\"song\":["
-                        + "{\"id\":\"a1\",\"title\":\"晴天\",\"artist\":\"周杰伦\",\"album\":\"未知专辑\","
-                        + "\"path\":\"/volume1/music/我的华语/周杰伦 - 晴天.flac\"},"
-                        + "{\"id\":\"a2\",\"title\":\"夜曲\",\"artist\":\"周杰伦\",\"album\":\"未知专辑\","
-                        + "\"path\":\"/volume1/music/我的华语/十一月的萧邦/夜曲.flac\"},"
-                        + "{\"id\":\"b1\",\"title\":\"卡农\",\"artist\":\"Pachelbel\",\"album\":\"未知专辑\","
-                        + "\"path\":\"/volume1/music/轻音乐收藏/卡农.flac\"}"
-                        + "]}}}";
-            }
-            return "{\"subsonic-response\":{\"status\":\"ok\"}}";
-        });
-
-        SubsonicClient client = new SubsonicClient(
-                new ServerConfig("http://127.0.0.1:" + server.port(), "u", "p", false));
-        SubsonicClient.FolderView top = client.browseRootFolders();
-        assertEquals("Real disk paths must not show simulated-path warning", "", top.hint);
-        assertEquals(2, top.folders.size());
-        assertEquals("我的华语", top.folders.get(0).title);
-        assertEquals("轻音乐收藏", top.folders.get(1).title);
-
-        SubsonicClient.FolderView chinese = client.openFolderEntry(top.folders.get(0));
-        assertEquals(1, chinese.folders.size());
-        assertEquals("十一月的萧邦", chinese.folders.get(0).title);
-        assertEquals(1, chinese.songs.size());
-        assertEquals("晴天", chinese.songs.get(0).title);
-        assertEquals(2, chinese.recursiveSongs.size());
-    }
-
-    @Test
-    public void serverPlaylistsSupportNumericIdsSingleEntryAndWriteOperations() throws Exception {
+    public void serverPlaylistsAreStrictlyReadOnlyWithZeroServerMutatingMethods() throws Exception {
         List<String> calls = new ArrayList<>();
         server = new LoopbackSubsonicServer(uri -> {
             calls.add(uri);
@@ -208,19 +301,26 @@ public class SubsonicFoldersAndPlaylistsTest {
         assertEquals("5001", tracks.get(0).id);
         assertEquals("七里香", tracks.get(0).title);
 
-        client.createPlaylist("运动歌单", "5001");
-        client.addSongToPlaylist("801", "5002");
-        client.renamePlaylist("801", "新通勤歌单");
-        client.deletePlaylist("801");
-
-        assertTrue(calls.stream().anyMatch(u -> u.contains("/createPlaylist.view") && u.contains("songId=5001")));
-        assertTrue(calls.stream().anyMatch(u -> u.contains("/updatePlaylist.view") && u.contains("songIdToAdd=5002")));
-        assertTrue(calls.stream().anyMatch(u -> u.contains("/deletePlaylist.view") && u.contains("id=801")));
+        List<String> methodNames = Arrays.stream(SubsonicClient.class.getDeclaredMethods())
+                .map(Method::getName)
+                .toList();
+        assertFalse(methodNames.contains("createPlaylist"));
+        assertFalse(methodNames.contains("addSongToPlaylist"));
+        assertFalse(methodNames.contains("renamePlaylist"));
+        assertFalse(methodNames.contains("deletePlaylist"));
+        assertFalse(calls.stream().anyMatch(u ->
+                u.contains("/createPlaylist.view")
+                        || u.contains("/updatePlaylist.view")
+                        || u.contains("/deletePlaylist.view")));
     }
 
     @Test
-    public void staleInitialAllSongsLoadCannotOverwriteClickedFoldersOrPlaylistsInLibraryUi() throws Exception {
+    public void libraryUiShowsReadOnlyPlaylistsFlatRootFoldersAndNoAddToServerPlaylistMenu() throws Exception {
         server = new LoopbackSubsonicServer(uri -> {
+            if (uri.contains("/search3.view") && uri.contains("musicFolderId=1")) {
+                return "{\"subsonic-response\":{\"status\":\"ok\","
+                        + "\"searchResult3\":{\"song\":[{\"id\":\"f1-song\",\"title\":\"文件夹A里的歌\",\"artist\":\"周杰伦\"}]}}}";
+            }
             if (uri.contains("/search3.view")) {
                 return "{\"subsonic-response\":{\"status\":\"ok\","
                         + "\"searchResult3\":{\"song\":[{\"id\":\"mix-1\",\"title\":\"混在一起的歌\",\"artist\":\"歌手\"}]}}}";
@@ -258,7 +358,6 @@ public class SubsonicFoldersAndPlaylistsTest {
             ReflectionHelpers.setField(activity, "activeTab", 1);
             ReflectionHelpers.callInstanceMethod(activity, "showMain");
 
-            // Task #1 queued in io is the automatic initial allSongs() request.
             assertEquals(1, queueIo.size());
             Runnable slowInitialAllSongs = queueIo.poll();
 
@@ -267,7 +366,6 @@ public class SubsonicFoldersAndPlaylistsTest {
             assertNotNull(foldersTab);
             assertTrue(foldersTab.performClick());
 
-            // Let the fast Music Folders request finish FIRST:
             assertEquals(1, queueIo.size());
             queueIo.poll().run();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -276,15 +374,39 @@ public class SubsonicFoldersAndPlaylistsTest {
             assertTrue(collectText(browser).contains("独立文件夹A"));
             assertTrue(collectText(browser).contains("独立文件夹B"));
 
-            // Now let the slow initial allSongs() finish AFTER folders rendered:
+            // Stale allSongs() finishing late must NOT overwrite Music Folders:
             slowInitialAllSongs.run();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(collectText(browser).contains("混在一起的歌"));
 
-            String afterStaleFinish = collectText(browser);
-            assertTrue("Folders must stay visible", afterStaleFinish.contains("独立文件夹A"));
-            assertFalse("Stale allSongs() must NOT overwrite folders", afterStaleFinish.contains("混在一起的歌"));
+            // Clicking root folder "独立文件夹A" renders flat songs inside it:
+            View folderARow = findRowContainingText(browser, "独立文件夹A");
+            assertNotNull(folderARow);
+            assertTrue(folderARow.performClick());
+            queueIo.poll().run();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
 
-            // Also verify switching to Server Playlists renders playlists cleanly:
+            String insideFolderText = collectText(browser);
+            assertTrue(insideFolderText.contains("← 返回文件夹"));
+            assertTrue(insideFolderText.contains("文件夹A里的歌"));
+
+            // Long-pressing a song must NOT contain "加入服务器歌单":
+            View songRow = browser.findViewWithTag("song:f1-song");
+            assertNotNull(songRow);
+            assertTrue(songRow.performLongClick());
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            AlertDialog menuDialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertNotNull(menuDialog);
+            ListView listView = menuDialog.getListView();
+            List<String> menuItems = new ArrayList<>();
+            for (int i = 0; i < listView.getAdapter().getCount(); i++) {
+                menuItems.add(String.valueOf(listView.getAdapter().getItem(i)));
+            }
+            assertFalse("Song menu must not offer adding to server playlist",
+                    menuItems.contains("加入服务器歌单"));
+            menuDialog.dismiss();
+
+            // Switching to Server Playlists renders read-only playlists with NO "+ 新建歌单" button:
             View playlistsTab = root.findViewWithTag("lib_tab_playlists");
             assertNotNull(playlistsTab);
             assertTrue(playlistsTab.performClick());
@@ -293,10 +415,27 @@ public class SubsonicFoldersAndPlaylistsTest {
 
             String playlistViewText = collectText(browser);
             assertTrue(playlistViewText.contains("我的服务器歌单"));
+            assertNull("Server playlists view must not have a create button",
+                    browser.findViewWithTag("create_server_playlist"));
+            assertFalse(playlistViewText.contains("+ 新建歌单"));
         } finally {
             actCtrl.pause().stop().destroy();
             svc.destroy();
         }
+    }
+
+    private static View findRowContainingText(ViewGroup parent, String needle) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View child = parent.getChildAt(i);
+            if (child.isClickable() && collectText(child).contains(needle)) {
+                return child;
+            }
+            if (child instanceof ViewGroup group) {
+                View nested = findRowContainingText(group, needle);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
     }
 
     private static String collectText(View view) {

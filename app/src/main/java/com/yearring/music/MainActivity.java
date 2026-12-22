@@ -550,7 +550,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
             loadActiveSection.run();
         });
 
-        TextView help = text("提示：点击「音乐文件夹」可按服务器文件夹独立浏览与播放；长按歌曲可单曲循环、加入收藏或加入服务器歌单。",
+        TextView help = text("提示：点击「音乐文件夹」可查看服务器根文件夹并浏览里面平铺的歌曲；长按歌曲可单曲循环或加入收藏。",
                 14, MUTED, Typeface.NORMAL);
         help.setSingleLine(false);
         help.setMaxLines(3);
@@ -677,25 +677,22 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (stack.isEmpty()) return;
         SubsonicClient.FolderView current = stack.get(stack.size() - 1);
 
-        // Breadcrumb & Back header
         LinearLayout header = row(10);
         header.setGravity(Gravity.CENTER_VERTICAL);
         if (stack.size() > 1) {
-            Button back = smallButton("← 返回上级");
+            Button back = smallButton("← 返回文件夹");
             back.setTag("folder_back");
             back.setOnClickListener(v -> {
                 browserGeneration++;
                 stack.remove(stack.size() - 1);
                 renderFolderView(target, stack);
             });
-            header.addView(back, size(dp(96), dp(40)));
+            header.addView(back, size(dp(104), dp(40)));
         }
-        StringBuilder pathTitle = new StringBuilder();
-        for (int i = 0; i < stack.size(); i++) {
-            if (i > 0) pathTitle.append(" / ");
-            pathTitle.append(stack.get(i).title);
-        }
-        TextView breadcrumb = text(pathTitle.toString(), 15, INK, Typeface.BOLD);
+        String headingText = stack.size() > 1
+                ? (current.title + "（" + current.songs.size() + " 首）")
+                : (current.folders.isEmpty() ? "音乐文件夹" : ("音乐文件夹（" + current.folders.size() + "）"));
+        TextView breadcrumb = text(headingText, 15, INK, Typeface.BOLD);
         breadcrumb.setSingleLine(true);
         header.addView(breadcrumb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         target.addView(header, matchWrap());
@@ -703,7 +700,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         if (Compat.isNotBlank(current.hint)) {
             TextView hintCard = text(current.hint, 13, MUTED, Typeface.NORMAL);
             hintCard.setSingleLine(false);
-            hintCard.setMaxLines(6);
+            hintCard.setMaxLines(7);
             hintCard.setPadding(dp(14), dp(12), dp(14), dp(12));
             hintCard.setBackground(round(CARD, 16));
             target.addView(hintCard, matchWrap());
@@ -711,19 +708,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
 
         if (current.folders.isEmpty() && current.songs.isEmpty()) {
-            TextView empty = text("该文件夹下暂时没有子文件夹或音乐文件", 15, MUTED, Typeface.NORMAL);
+            TextView empty = text("该文件夹下暂时没有音乐文件", 15, MUTED, Typeface.NORMAL);
             empty.setPadding(dp(4), dp(24), dp(4), dp(24));
             target.addView(empty, matchWrap());
             return;
-        }
-
-        if (current.songs.isEmpty() && !current.recursiveSongs.isEmpty() && stack.size() > 1) {
-            List<Song> allFolderSongs = favorites.apply(current.recursiveSongs);
-            Button playRecursive = secondaryButton("播放此文件夹及子目录全部歌曲（" + allFolderSongs.size() + " 首）");
-            playRecursive.setTextColor(ACCENT);
-            playRecursive.setOnClickListener(v -> play(allFolderSongs, 0));
-            target.addView(playRecursive, matchHeight(48));
-            addTopMargin(playRecursive, 8);
         }
 
         for (SubsonicClient.FolderEntry folder : current.folders) {
@@ -800,22 +788,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
         removeAlphabetIndexBar();
         target.removeAllViews();
 
-        LinearLayout header = row(10);
-        header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = text("服务器歌单（" + playlists.size() + "）", 15, INK, Typeface.BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button createBtn = smallButton("+ 新建歌单");
-        createBtn.setTag("create_server_playlist");
-        createBtn.setTextColor(ACCENT);
-        createBtn.setOnClickListener(v -> promptCreateServerPlaylist(null, () -> loadServerPlaylists(target)));
-        header.addView(createBtn, size(dp(96), dp(40)));
-        target.addView(header, matchWrap());
+        target.addView(title, matchWrap());
 
         if (playlists.isEmpty()) {
-            TextView empty = text("服务器上还没有歌单。\n可点击右上角「+ 新建歌单」创建，或在任意歌曲上长按选择「加入服务器歌单」。",
-                    14, MUTED, Typeface.NORMAL);
-            empty.setSingleLine(false);
-            empty.setMaxLines(5);
+            TextView empty = text("服务器上还没有歌单。", 14, MUTED, Typeface.NORMAL);
             empty.setPadding(dp(16), dp(18), dp(16), dp(18));
             empty.setBackground(round(CARD, 18));
             target.addView(empty, matchWrap());
@@ -829,10 +806,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
             target.addView(row, matchHeight(72));
             addTopMargin(row, 6);
             row.setOnClickListener(v -> openServerPlaylist(item, target));
-            row.setOnLongClickListener(v -> {
-                showServerPlaylistMenu(item, target);
-                return true;
-            });
         }
     }
 
@@ -869,138 +842,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
                     if (isStaleBrowserRequest(requestId, target)) return;
                     showBrowserError(target, "加载歌单失败：" + readableError(error),
                             () -> loadServerPlaylists(target));
-                });
-            }
-        });
-    }
-
-    private void showServerPlaylistMenu(LibraryItem playlist, LinearLayout target) {
-        String[] actions = {"打开歌单", "重命名歌单", "删除服务器歌单"};
-        new AlertDialog.Builder(this)
-                .setTitle(playlist.title)
-                .setItems(actions, (d, which) -> {
-                    if (which == 0) {
-                        openServerPlaylist(playlist, target);
-                    } else if (which == 1) {
-                        EditText input = field("歌单名称");
-                        input.setText(playlist.title);
-                        new AlertDialog.Builder(this)
-                                .setTitle("重命名服务器歌单")
-                                .setView(input)
-                                .setNegativeButton("取消", null)
-                                .setPositiveButton("保存", (rd, rw) -> {
-                                    String name = input.getText().toString().trim();
-                                    if (Compat.isBlank(name)) {
-                                        toast("歌单名称不能为空");
-                                        return;
-                                    }
-                                    io.execute(() -> {
-                                        try {
-                                            client.renamePlaylist(playlist.id, name);
-                                            main.post(() -> {
-                                                toast("歌单已重命名");
-                                                loadServerPlaylists(target);
-                                            });
-                                        } catch (Exception err) {
-                                            main.post(() -> message("重命名失败", readableError(err)));
-                                        }
-                                    });
-                                })
-                                .show();
-                    } else if (which == 2) {
-                        new AlertDialog.Builder(this)
-                                .setTitle("删除服务器歌单？")
-                                .setMessage("将从服务器删除歌单「" + playlist.title + "」（不会删除服务器上的音乐文件）。")
-                                .setNegativeButton("取消", null)
-                                .setPositiveButton("删除", (dd, dw) -> io.execute(() -> {
-                                    try {
-                                        client.deletePlaylist(playlist.id);
-                                        main.post(() -> {
-                                            toast("已删除歌单 " + playlist.title);
-                                            loadServerPlaylists(target);
-                                        });
-                                    } catch (Exception err) {
-                                        main.post(() -> message("删除歌单失败", readableError(err)));
-                                    }
-                                }))
-                                .show();
-                    }
-                })
-                .show();
-    }
-
-    private void promptCreateServerPlaylist(Song songToAdd, Runnable onCreated) {
-        EditText input = field("输入新歌单名称");
-        input.setSingleLine(true);
-        new AlertDialog.Builder(this)
-                .setTitle("新建服务器歌单")
-                .setView(input)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("创建", (d, w) -> {
-                    String name = input.getText().toString().trim();
-                    if (Compat.isBlank(name)) {
-                        toast("请输入歌单名称");
-                        return;
-                    }
-                    io.execute(() -> {
-                        try {
-                            client.createPlaylist(name, songToAdd == null ? null : songToAdd.id);
-                            main.post(() -> {
-                                if (isDestroyed() || isFinishing()) return;
-                                toast(songToAdd == null
-                                        ? ("已创建服务器歌单「" + name + "」")
-                                        : ("已创建歌单「" + name + "」并加入歌曲"));
-                                if (onCreated != null) onCreated.run();
-                            });
-                        } catch (Exception error) {
-                            main.post(() -> {
-                                if (!isDestroyed() && !isFinishing()) {
-                                    message("创建服务器歌单失败", readableError(error));
-                                }
-                            });
-                        }
-                    });
-                })
-                .show();
-    }
-
-    private void showServerPlaylistPicker(Song song) {
-        if (client == null) return;
-        toast("正在读取服务器歌单…");
-        io.execute(() -> {
-            try {
-                List<LibraryItem> playlists = client.playlists();
-                main.post(() -> {
-                    if (isDestroyed() || isFinishing()) return;
-                    String[] labels = new String[playlists.size() + 1];
-                    labels[0] = "+ 新建服务器歌单并加入";
-                    for (int i = 0; i < playlists.size(); i++) {
-                        labels[i + 1] = playlists.get(i).title + "（" + playlists.get(i).subtitle + "）";
-                    }
-                    new AlertDialog.Builder(this)
-                            .setTitle("加入服务器歌单")
-                            .setItems(labels, (d, which) -> {
-                                if (which == 0) {
-                                    promptCreateServerPlaylist(song, null);
-                                    return;
-                                }
-                                LibraryItem chosen = playlists.get(which - 1);
-                                io.execute(() -> {
-                                    try {
-                                        client.addSongToPlaylist(chosen.id, song.id);
-                                        main.post(() -> toast("已加入服务器歌单「" + chosen.title + "」"));
-                                    } catch (Exception error) {
-                                        main.post(() -> message("加入歌单失败", readableError(error)));
-                                    }
-                                });
-                            })
-                            .show();
-                });
-            } catch (Exception error) {
-                main.post(() -> {
-                    if (!isDestroyed() && !isFinishing()) {
-                        message("读取服务器歌单失败", readableError(error));
-                    }
                 });
             }
         });
@@ -2411,8 +2252,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 "播放",
                 "单曲循环播放",
                 favorites.isFavorite(song) ? "取消收藏" : "加入收藏",
-                "加入本机收藏夹",
-                "加入服务器歌单"
+                "加入收藏夹"
         };
         new AlertDialog.Builder(this)
                 .setTitle(song.title)
@@ -2425,7 +2265,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
                             toggleFavorite(song, !favorites.isFavorite(song), hidden);
                         }
                         case 3 -> showFavoriteFolderPicker(song);
-                        case 4 -> showServerPlaylistPicker(song);
                         default -> {
                         }
                     }

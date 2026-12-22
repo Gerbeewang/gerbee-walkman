@@ -124,6 +124,21 @@ public final class Song {
         if (Compat.isBlank(rawTitle)) {
             rawTitle = "未命名歌曲";
         }
+        String rawAlbumArtist = jsonString(value, "albumArtist", "");
+        if (Compat.isBlank(rawAlbumArtist)) {
+            rawAlbumArtist = jsonString(value, "displayAlbumArtist", "");
+        }
+        if (Compat.isBlank(rawAlbumArtist)) {
+            JSONArray albumArtists = value.optJSONArray("albumArtists");
+            if (albumArtists != null && albumArtists.length() > 0) {
+                Object firstArtist = albumArtists.opt(0);
+                if (firstArtist instanceof JSONObject artistObj) {
+                    rawAlbumArtist = jsonString(artistObj, "name", "");
+                } else if (firstArtist instanceof String artistText) {
+                    rawAlbumArtist = artistText;
+                }
+            }
+        }
         return new Song(
                 jsonId(value, "id", ""),
                 rawTitle,
@@ -140,7 +155,7 @@ public final class Song {
                 jsonString(value, "created", ""),
                 genres,
                 rawPath,
-                jsonString(value, "albumArtist", "")
+                rawAlbumArtist
         );
     }
 

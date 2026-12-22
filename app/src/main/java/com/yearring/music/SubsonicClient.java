@@ -249,15 +249,14 @@ public final class SubsonicClient {
     }
 
     /**
-     * Loads the top-level Music Folders view.
+     * Loads the top-level Music Folders view showing ONLY the server's root folder names.
      *
      * <ul>
-     *   <li>When the server exposes multiple configured root music libraries ({@code getMusicFolders}),
-     *       returns them directly so each library stays separated.</li>
-     *   <li>When the server mounts a single root library (such as {@code /music} in Docker/NAS) that
-     *       contains several subdirectories, automatically unwraps into the server's directory tree
-     *       via {@code getIndexes}/{@code getMusicDirectory} (for filesystem Subsonic/Airsonic/Gonic/LMS
-     *       servers) or via relative disk {@code path} grouping (for Navidrome).</li>
+     *   <li>When the server exposes multiple configured root music folders ({@code getMusicFolders}),
+     *       lists those root folders directly.</li>
+     *   <li>When the server mounts a single root directory (such as {@code /music} on NAS/Docker),
+     *       extracts only the top-level root subdirectories on disk (never simulated Artist/Album
+     *       tag folders). Opening any root folder always flattens all songs inside it.</li>
      * </ul>
      */
     public FolderView browseRootFolders() throws Exception {
@@ -271,7 +270,7 @@ public final class SubsonicClient {
                         FolderEntry.Kind.ROOT_LIBRARY,
                         root.id,
                         root.title,
-                        "服务器媒体库文件夹",
+                        "根文件夹",
                         "",
                         null
                 ));
@@ -280,64 +279,136 @@ public final class SubsonicClient {
         }
 
         String singleRootId = roots.isEmpty() ? null : roots.get(0).id;
+        String singleRootName = roots.isEmpty() ? "" : roots.get(0).title;
+
+        List<Song> viaSearch = Compat.listOf();
+        try {
+            viaSearch = searchAllSongs(singleRootId);
+        } catch (Exception ignored) {
+        }
+
+        if (!viaSearch.isEmpty()) {
+            if (hasRealDiskPaths(viaSearch)) {
+                PathFolderNode tree = buildPathTree(viaSearch, singleRootName);
+                if (!tree.subfolders().isEmpty()) {
+                    return rootFolderViewFromPathNode(tree, "音乐文件夹", "");
+                }
+            }
+            if (!isNavidrome && countSongsWithPath(viaSearch) == 0) {
+                FolderView indexedRoots = tryBrowseRealFilesystemRoots(singleRootId);
+                if (indexedRoots != null) {
+                    return indexedRoots;
+                }
+            }
+            String hint = "";
+            if (isNavidrome && !hasRealDiskPaths(viaSearch)) {
+                hint = "提示：当前 Navidrome 仅配置了 1 个总目录，且默认隐藏了硬盘子文件夹路径。"
+                        + "若要显示服务器根目录下的各个分类文件夹，请在 Navidrome 网页端「设置 → 播放器」找到 GerbeeWalkman 开启「报告真实路径（Report Real Path）」，"
+                        + "或在 Navidrome「设置 → 媒体库」分别添加各个根目录。";
+            }
+            return singleRootFallbackView(roots, viaSearch, hint);
+        }
+
         if (!isNavidrome) {
-            try {
-                FolderView indexed = browseIndexes(singleRootId, "音乐文件夹");
-                if (indexed.folders.size() == 1 && indexed.songs.isEmpty()) {
-                    FolderEntry single = indexed.folders.get(0);
-                    FolderView inner = browseRemoteDirectory(single.id, single.title);
-                    if (!inner.folders.isEmpty() || !inner.songs.isEmpty()) {
-                        return inner;
-                    }
-                }
-                if (!indexed.folders.isEmpty() || !indexed.songs.isEmpty()) {
-                    return indexed;
-                }
-            } catch (Exception ignored) {
-                // Fall back to path-based folder grouping below if getIndexes is unsupported.
+            FolderView indexedRoots = tryBrowseRealFilesystemRoots(singleRootId);
+            if (indexedRoots != null) {
+                return indexedRoots;
             }
         }
 
-        List<Song> all = Compat.isNotBlank(singleRootId) ? songsInMusicFolder(singleRootId) : allSongs();
-        PathFolderNode tree = buildPathTree(all);
-        String hint = "";
-        if (isNavidrome && !hasRealDiskPaths(all) && !all.isEmpty()) {
-            hint = "当前 Navidrome 仅配置了单个媒体库且未开启「Report Real Path」，服务器默认隐藏了硬盘目录并按歌手/专辑模拟目录。"
-                    + "如需按硬盘真实文件夹分类，请在 Navidrome 网页端「设置 → 播放器」勾选 Report Real Path，或在 Navidrome 添加多个媒体库目录。";
+        List<Song> fallbackSongs = Compat.isNotBlank(singleRootId) ? songsInMusicFolder(singleRootId) : allSongs();
+        if (hasRealDiskPaths(fallbackSongs)) {
+            PathFolderNode tree = buildPathTree(fallbackSongs, singleRootName);
+            if (!tree.subfolders().isEmpty()) {
+                return rootFolderViewFromPathNode(tree, "音乐文件夹", "");
+            }
         }
-        if (tree.subfolders().isEmpty()) {
-            return new FolderView("音乐文件夹", hint, Compat.listOf(), all, all);
-        }
-        return folderViewFromPathNode(tree, "音乐文件夹", hint);
+        return singleRootFallbackView(roots, fallbackSongs, "");
     }
 
+    private static FolderView singleRootFallbackView(List<LibraryItem> roots, List<Song> songs, String hint) {
+        if (!roots.isEmpty()) {
+            LibraryItem onlyRoot = roots.get(0);
+            PathFolderNode node = new PathFolderNode(onlyRoot.title);
+            node.songs.addAll(songs);
+            FolderEntry entry = new FolderEntry(
+                    FolderEntry.Kind.PATH_NODE,
+                    onlyRoot.id,
+                    onlyRoot.title,
+                    songs.size() + " 首歌",
+                    "",
+                    node
+            );
+            return new FolderView("音乐文件夹", hint, Compat.listOf(entry), Compat.listOf(), songs);
+        }
+        return new FolderView("音乐文件夹", hint, Compat.listOf(), songs, songs);
+    }
+
+    private FolderView tryBrowseRealFilesystemRoots(String musicFolderId) {
+        try {
+            FolderView indexed = browseIndexes(musicFolderId, "音乐文件夹");
+            if (indexed.folders.size() == 1 && indexed.songs.isEmpty()) {
+                FolderEntry single = indexed.folders.get(0);
+                FolderView inner = browseRemoteDirectory(single.id, single.title);
+                if (!inner.folders.isEmpty() || !inner.songs.isEmpty()) {
+                    indexed = inner;
+                }
+            }
+            if (!indexed.folders.isEmpty() || !indexed.songs.isEmpty()) {
+                List<FolderEntry> rootEntries = new ArrayList<>();
+                for (FolderEntry f : indexed.folders) {
+                    rootEntries.add(new FolderEntry(
+                            FolderEntry.Kind.REMOTE_DIRECTORY,
+                            f.id,
+                            f.title,
+                            "根文件夹",
+                            "",
+                            null
+                    ));
+                }
+                return new FolderView("音乐文件夹", "", rootEntries, indexed.songs, indexed.songs);
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Opens a root folder and returns ALL songs inside it as a single flat list (zero subfolders).
+     */
     public FolderView openFolderEntry(FolderEntry entry) throws Exception {
         if (entry == null) throw new IllegalArgumentException("文件夹条目不能为空");
         if (entry.kind == FolderEntry.Kind.PATH_NODE && entry.pathNode != null) {
-            return folderViewFromPathNode(entry.pathNode, entry.title, "");
+            List<Song> flatSongs = entry.pathNode.collectAllSongs();
+            return new FolderView(entry.title, "", Compat.listOf(), flatSongs, flatSongs);
         }
         if (entry.kind == FolderEntry.Kind.REMOTE_DIRECTORY) {
-            return browseRemoteDirectory(entry.id, entry.title);
+            List<Song> flatSongs = collectFlatRemoteDirectorySongs(entry.id);
+            return new FolderView(entry.title, "", Compat.listOf(), flatSongs, flatSongs);
         }
-        // ROOT_LIBRARY:
-        boolean isNavidrome = "navidrome".equalsIgnoreCase(lastServerType);
-        if (!isNavidrome) {
-            try {
-                FolderView indexed = browseIndexes(entry.id, entry.title);
-                if (!indexed.folders.isEmpty() || !indexed.songs.isEmpty()) {
-                    return indexed;
+        List<Song> flatSongs = songsInMusicFolder(entry.id);
+        return new FolderView(entry.title, "", Compat.listOf(), flatSongs, flatSongs);
+    }
+
+    private List<Song> collectFlatRemoteDirectorySongs(String rootDirectoryId) throws Exception {
+        if (Compat.isBlank(rootDirectoryId)) return Compat.listOf();
+        List<Song> result = new ArrayList<>();
+        LinkedHashSet<String> seenSongs = new LinkedHashSet<>();
+        LinkedHashSet<String> visitedDirs = new LinkedHashSet<>();
+        ArrayList<String> queue = new ArrayList<>();
+        queue.add(rootDirectoryId);
+        visitedDirs.add(rootDirectoryId);
+        while (!queue.isEmpty() && visitedDirs.size() <= 500) {
+            String dirId = queue.remove(0);
+            FolderView sub = browseRemoteDirectory(dirId, "");
+            addSongs(result, seenSongs, sub.songs);
+            for (FolderEntry childDir : sub.folders) {
+                if (Compat.isNotBlank(childDir.id) && visitedDirs.add(childDir.id)) {
+                    queue.add(childDir.id);
                 }
-            } catch (Exception ignored) {
             }
         }
-        List<Song> scopedSongs = songsInMusicFolder(entry.id);
-        if (hasRealDiskPaths(scopedSongs)) {
-            PathFolderNode tree = buildPathTree(scopedSongs);
-            if (!tree.subfolders().isEmpty()) {
-                return folderViewFromPathNode(tree, entry.title, "");
-            }
-        }
-        return new FolderView(entry.title, "", Compat.listOf(), scopedSongs, scopedSongs);
+        return result;
     }
 
     public FolderView browseIndexes(String musicFolderId, String title) throws Exception {
@@ -347,9 +418,6 @@ public final class SubsonicClient {
         }
         JSONObject response = request("getIndexes", params);
         JSONObject indexes = response.optJSONObject("indexes");
-        if (indexes == null) {
-            indexes = response.optJSONObject("artists");
-        }
         if (indexes == null) {
             return new FolderView(title, "", Compat.listOf(), Compat.listOf(), Compat.listOf());
         }
@@ -462,30 +530,16 @@ public final class SubsonicClient {
         }
     }
 
-    static FolderView folderViewFromPathNode(PathFolderNode node, String title, String hint) {
+    static FolderView rootFolderViewFromPathNode(PathFolderNode node, String title, String hint) {
         List<FolderEntry> entries = new ArrayList<>();
         for (PathFolderNode sub : node.subfolders()) {
-            int subDirCount = sub.subfolders().size();
             int totalSongs = sub.totalSongCount();
-            StringBuilder subtitle = new StringBuilder();
-            if (subDirCount > 0) {
-                subtitle.append(subDirCount).append(" 个子文件夹 · ");
-            }
-            subtitle.append(totalSongs).append(" 首歌");
-            String cover = "";
-            List<Song> subSongs = sub.collectAllSongs();
-            for (Song s : subSongs) {
-                if (Compat.isNotBlank(s.coverArt)) {
-                    cover = s.coverArt;
-                    break;
-                }
-            }
             entries.add(new FolderEntry(
                     FolderEntry.Kind.PATH_NODE,
                     sub.name,
                     sub.name,
-                    subtitle.toString(),
-                    cover,
+                    totalSongs + " 首歌",
+                    "",
                     sub
             ));
         }
@@ -493,10 +547,18 @@ public final class SubsonicClient {
     }
 
     static PathFolderNode buildPathTree(List<Song> songs) {
+        return buildPathTree(songs, "");
+    }
+
+    static PathFolderNode buildPathTree(List<Song> songs, String configuredRootName) {
         PathFolderNode root = new PathFolderNode("音乐文件夹");
         if (songs == null) return root;
+        boolean hasAbsolutePaths = false;
         for (Song song : songs) {
             if (song == null || Compat.isBlank(song.id)) continue;
+            if (isAbsoluteDiskPath(song.path)) {
+                hasAbsolutePaths = true;
+            }
             List<String> dirParts = extractDirectoryParts(song.path);
             if (dirParts.isEmpty()) {
                 root.songs.add(song);
@@ -508,14 +570,30 @@ public final class SubsonicClient {
             }
             cursor.songs.add(song);
         }
-        // Unwrap shared container prefixes such as "/volume1/music/" so the user immediately sees
-        // their real top-level folders instead of clicking through mount path wrappers.
-        while (root.songs.isEmpty()
-                && root.subfolders().size() == 1
-                && !root.subfolders().get(0).subfolders().isEmpty()) {
-            root = root.subfolders().get(0);
+        // Only unwrap shared OS mount prefixes (such as "/volume1/music/") when paths are absolute.
+        // Relative paths already start at the server's root folder name and must not be unwrapped
+        // into inner subdirectories.
+        if (hasAbsolutePaths) {
+            while (root.songs.isEmpty()
+                    && root.subfolders().size() == 1
+                    && !root.subfolders().get(0).subfolders().isEmpty()) {
+                root = root.subfolders().get(0);
+                if (Compat.isNotBlank(configuredRootName)
+                        && root.name.equalsIgnoreCase(configuredRootName.trim())) {
+                    break;
+                }
+            }
         }
         return root;
+    }
+
+    private static int countSongsWithPath(List<Song> songs) {
+        if (songs == null) return 0;
+        int count = 0;
+        for (Song song : songs) {
+            if (song != null && Compat.isNotBlank(song.path)) count++;
+        }
+        return count;
     }
 
     static boolean hasRealDiskPaths(List<Song> songs) {
@@ -525,17 +603,26 @@ public final class SubsonicClient {
         for (Song song : songs) {
             if (song == null || Compat.isBlank(song.path)) continue;
             withPath++;
+            if (isAbsoluteDiskPath(song.path)) {
+                return true;
+            }
             if (!looksLikeSimulatedTagPath(song)) {
                 nonSimulated++;
             }
         }
         if (withPath == 0) return false;
-        return nonSimulated * 10 >= withPath; // >= 10% real non-tag paths => real disk paths enabled
+        return nonSimulated * 2 > withPath;
+    }
+
+    private static boolean isAbsoluteDiskPath(String rawPath) {
+        if (Compat.isBlank(rawPath)) return false;
+        String raw = rawPath.trim();
+        return raw.startsWith("/") || raw.startsWith("\\") || raw.contains(":\\") || raw.contains(":/");
     }
 
     private static boolean looksLikeSimulatedTagPath(Song song) {
         String raw = song.path.trim();
-        if (raw.startsWith("/") || raw.startsWith("\\") || raw.contains(":\\") || raw.contains(":/")) {
+        if (isAbsoluteDiskPath(raw)) {
             return false;
         }
         List<String> dirs = extractDirectoryParts(raw);
@@ -544,15 +631,20 @@ public final class SubsonicClient {
         }
         String dir0 = normalizeTagComparison(dirs.get(0));
         String dir1 = normalizeTagComparison(dirs.get(1));
+        if (Compat.isBlank(dir0) || Compat.isBlank(dir1)) {
+            return false;
+        }
         String artist = normalizeTagComparison(song.artist);
         String albumArtist = normalizeTagComparison(song.albumArtist);
         String album = normalizeTagComparison(song.album);
 
-        boolean artistMatch = dir0.equals(artist)
-                || (Compat.isNotBlank(albumArtist) && dir0.equals(albumArtist))
+        boolean artistMatch = (Compat.isNotBlank(artist) && (dir0.equals(artist) || artist.contains(dir0)))
+                || (Compat.isNotBlank(albumArtist) && (dir0.equals(albumArtist) || albumArtist.contains(dir0)))
                 || "unknownartist".equals(dir0)
-                || "variousartists".equals(dir0);
-        boolean albumMatch = dir1.equals(album) || "unknownalbum".equals(dir1);
+                || "variousartists".equals(dir0)
+                || "compilations".equals(dir0);
+        boolean albumMatch = (Compat.isNotBlank(album) && (dir1.equals(album) || album.contains(dir1) || dir1.contains(album)))
+                || "unknownalbum".equals(dir1);
         return artistMatch && albumMatch;
     }
 
@@ -645,18 +737,17 @@ public final class SubsonicClient {
         try {
             FolderView rootView = browseIndexes(musicFolderId, "");
             addSongs(result, seen, rootView.songs);
-            int dirVisited = 0;
+            LinkedHashSet<String> visitedDirs = new LinkedHashSet<>();
             ArrayList<String> queue = new ArrayList<>();
             for (FolderEntry entry : rootView.folders) {
-                if (Compat.isNotBlank(entry.id)) queue.add(entry.id);
+                if (Compat.isNotBlank(entry.id) && visitedDirs.add(entry.id)) queue.add(entry.id);
             }
-            while (!queue.isEmpty() && dirVisited < 500) {
+            while (!queue.isEmpty() && visitedDirs.size() <= 500) {
                 String dirId = queue.remove(0);
-                dirVisited++;
                 FolderView sub = browseRemoteDirectory(dirId, "");
                 addSongs(result, seen, sub.songs);
                 for (FolderEntry childDir : sub.folders) {
-                    if (Compat.isNotBlank(childDir.id)) queue.add(childDir.id);
+                    if (Compat.isNotBlank(childDir.id) && visitedDirs.add(childDir.id)) queue.add(childDir.id);
                 }
             }
             if (!result.isEmpty()) return result;
@@ -770,43 +861,6 @@ public final class SubsonicClient {
             entries = songs(playlist, "song");
         }
         return entries;
-    }
-
-    public void createPlaylist(String name, String initialSongId) throws Exception {
-        String clean = name == null ? "" : name.trim();
-        if (Compat.isBlank(clean)) throw new IllegalArgumentException("歌单名称不能为空");
-        Map<String, String> params = new LinkedHashMap<>();
-        params.put("name", clean);
-        if (Compat.isNotBlank(initialSongId)) {
-            params.put("songId", initialSongId);
-        }
-        request("createPlaylist", params);
-    }
-
-    public void addSongToPlaylist(String playlistId, String songId) throws Exception {
-        if (Compat.isBlank(playlistId) || Compat.isBlank(songId)) {
-            throw new IllegalArgumentException("歌单或歌曲 ID 不能为空");
-        }
-        request("updatePlaylist", Compat.mapOf(
-                "playlistId", playlistId,
-                "songIdToAdd", songId
-        ));
-    }
-
-    public void renamePlaylist(String playlistId, String newName) throws Exception {
-        String clean = newName == null ? "" : newName.trim();
-        if (Compat.isBlank(playlistId) || Compat.isBlank(clean)) {
-            throw new IllegalArgumentException("歌单名称不能为空");
-        }
-        request("updatePlaylist", Compat.mapOf(
-                "playlistId", playlistId,
-                "name", clean
-        ));
-    }
-
-    public void deletePlaylist(String playlistId) throws Exception {
-        if (Compat.isBlank(playlistId)) throw new IllegalArgumentException("歌单 ID 不能为空");
-        request("deletePlaylist", Compat.mapOf("id", playlistId));
     }
 
     public void setStarred(String songId, boolean starred) throws Exception {
