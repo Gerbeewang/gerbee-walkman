@@ -1,6 +1,12 @@
 # Gerbee随身听
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 Android Subsonic / OpenSubsonic 音乐播放器。
+
+## 下载与安装
+
+从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.0.sha256.txt` 核对文件 SHA-256 校验值。
 
 ## 当前版本
 
@@ -129,11 +135,11 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 应用不集成统计、广告或崩溃上报 SDK。`android:allowBackup` 已关闭，登录资料、
   服务器地址和收藏不会进入系统备份。
 
-## 开源协议
+## 许可协议
 
-本项目采用 [Apache License 2.0](LICENSE) 授权。
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`）授权。
 
-第三方依赖：
+第三方依赖继续遵循各自的许可证：
 - AndroidX Media3（`androidx.media3:media3-exoplayer`）— Apache-2.0
 - AndroidX Annotation — Apache-2.0
 - JUnit 4 — Eclipse Public License 1.0（仅测试）
