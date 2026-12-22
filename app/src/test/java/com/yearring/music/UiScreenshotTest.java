@@ -191,6 +191,8 @@ public class UiScreenshotTest {
             ((ImageView) field(activity, "miniCover")).setImageDrawable(new SpecimenArtwork(0));
             View themePicker = root.findViewWithTag("theme_picker");
             assertNotNull("Settings must expose the user's theme preference", themePicker);
+            View checkUpdate = root.findViewWithTag("check_update");
+            assertNotNull("Settings must expose the in-app update button", checkUpdate);
             render(root, "settings-" + size, widthDp, heightDp);
             assertTrue(themePicker.performClick());
             AlertDialog pickerDialog = ShadowAlertDialog.getLatestAlertDialog();

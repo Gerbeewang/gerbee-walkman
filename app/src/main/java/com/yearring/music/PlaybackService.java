@@ -105,8 +105,6 @@ public final class PlaybackService extends Service {
     private MediaQueueProjection.Snapshot publishedQueue;
     private PlaybackState publishedPlaybackState;
     private long sequenceQueueRevision;
-    private long diagnosticSelectionCount;
-    private String diagnosticPlaybackState = "";
     private int radioGeneration;
     private Equalizer equalizer;
     private int equalizerPresetIndex;
@@ -137,7 +135,6 @@ public final class PlaybackService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        MediaDiagnostics.record("service", "created");
         loadAudioSettings();
         createNotificationChannel();
         createMediaSession();
@@ -159,9 +156,7 @@ public final class PlaybackService extends Service {
                 case Intent.ACTION_MEDIA_BUTTON -> {
                     Parcelable event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
                     if (event instanceof KeyEvent keyEvent) {
-                        MediaDiagnostics.recordKey("service", keyEvent, "unknown");
-                        boolean forwarded = mediaSession.getController().dispatchMediaButtonEvent(keyEvent);
-                        MediaDiagnostics.record("service", "key_forwarded=" + forwarded);
+                        mediaSession.getController().dispatchMediaButtonEvent(keyEvent);
                     }
                 }
                 default -> {
@@ -408,7 +403,6 @@ public final class PlaybackService extends Service {
                 } catch (Exception error) {
                     // Loading the queue failed: keep whatever was queued before instead of leaving
                     // an empty sequence that makes next()/previous() dead for the rest of the run.
-                    MediaDiagnostics.record("playback", "sequential load failed");
                     return;
                 }
                 final List<Song> loaded = allSongs;
@@ -496,7 +490,6 @@ public final class PlaybackService extends Service {
     }
 
     private void play() {
-        MediaDiagnostics.record("playback", "play player=" + (player != null));
         if (player == null) {
             if (current() != null) prepareCurrent();
             return;
@@ -508,14 +501,12 @@ public final class PlaybackService extends Service {
 
     private void pause() {
         cancelRadioRequest();
-        MediaDiagnostics.record("playback", "pause player=" + (player != null));
         if (player != null) player.pause();
         notifyPlayback();
         updateNotification();
     }
 
     public void next() {
-        MediaDiagnostics.record("playback", "next mode=" + mode + " loading=" + loading);
         if (mode != Mode.SEQUENTIAL) {
             playbackHistory.record(currentSong);
             Song forward = playbackHistory.next();
@@ -529,7 +520,6 @@ public final class PlaybackService extends Service {
             return;
         }
         if (sequenceQueue.isEmpty()) {
-            MediaDiagnostics.record("playback", "next blocked=queue_empty");
             return;
         }
         sequenceIndex = (sequenceIndex + 1) % sequenceQueue.size();
@@ -538,7 +528,6 @@ public final class PlaybackService extends Service {
     }
 
     public void previous() {
-        MediaDiagnostics.record("playback", "previous mode=" + mode + " loading=" + loading);
         if (mode != Mode.SEQUENTIAL) {
             cancelRadioRequest();
             playbackHistory.record(currentSong);
@@ -546,13 +535,10 @@ public final class PlaybackService extends Service {
             if (previous != null) {
                 currentSong = previous;
                 prepareCurrent();
-            } else {
-                MediaDiagnostics.record("playback", "previous blocked=history_start");
             }
             return;
         }
         if (sequenceQueue.isEmpty()) {
-            MediaDiagnostics.record("playback", "previous blocked=queue_empty");
             return;
         }
         sequenceIndex = (sequenceIndex - 1 + sequenceQueue.size()) % sequenceQueue.size();
@@ -563,20 +549,16 @@ public final class PlaybackService extends Service {
     private void skipToQueueItem(long id) {
         int index = publishedQueue == null ? -1 : publishedQueue.indexForId(id);
         if (mode != Mode.SEQUENTIAL || index < 0 || index >= sequenceQueue.size()) {
-            MediaDiagnostics.record("playback", "queue_item ignored=unavailable id=" + id);
             return;
         }
         cancelRadioRequest();
         sequenceIndex = index;
         currentSong = sequenceQueue.get(index);
-        MediaDiagnostics.record("playback", "queue_item selected index=" + index);
         prepareCurrent();
     }
 
     private void loadNextRadioSong() {
         if (client == null || loading || radioRequestPending) {
-            MediaDiagnostics.record("playback", "radio_next blocked="
-                    + (client == null ? "client_missing" : radioRequestPending ? "query_pending" : "loading"));
             return;
         }
         if (mode == Mode.RANDOM_ALL) {
@@ -684,8 +666,6 @@ public final class PlaybackService extends Service {
             rememberRandomSong(song);
         }
         if (song == null || client == null) {
-            MediaDiagnostics.record("playback", "prepare blocked="
-                    + (song == null ? "song_missing" : "client_missing"));
             return;
         }
         releasePlayer();
@@ -753,7 +733,6 @@ public final class PlaybackService extends Service {
 
             @Override
             public void onPlayerError(PlaybackException error) {
-                MediaDiagnostics.record("player", "errorCode=" + error.errorCode);
                 if (streamOverrideUrl != null) {
                     loading = false;
                     notifyPlayback();
@@ -848,8 +827,6 @@ public final class PlaybackService extends Service {
     }
 
     private void notifyTrack(Song song) {
-        MediaDiagnostics.record("playback", "track_selected sequence=" + (++diagnosticSelectionCount)
-                + " index=" + sequenceIndex + " mode=" + mode);
         for (Listener listener : new ArrayList<>(listeners)) listener.onTrackChanged(song);
     }
 
@@ -967,18 +944,6 @@ public final class PlaybackService extends Service {
             public void skipToQueueItem(long id) {
                 PlaybackService.this.skipToQueueItem(id);
             }
-
-            @Override
-            public String controllerPackage() {
-                if (Build.VERSION.SDK_INT >= 28) {
-                    try {
-                        return mediaSession.getCurrentControllerInfo().getPackageName();
-                    } catch (IllegalStateException ignored) {
-                        // Direct service/UI calls have no remote controller context.
-                    }
-                }
-                return "unknown";
-            }
         });
         mediaSession.setCallback(mediaSessionCallback, handler);
         MediaButtonReceiver.attach(mediaSession);
@@ -994,8 +959,6 @@ public final class PlaybackService extends Service {
             mediaSession.setQueue(queue.items);
             mediaSession.setQueueTitle("Gerbee随身听 · " + modeLabel());
             publishedQueue = queue;
-            MediaDiagnostics.record("session", "queue_published size=" + queue.items.size()
-                    + " activeId=" + queue.activeId + " trackNumber=" + queue.trackNumber);
         }
         if (song != null) {
             mediaSession.setMetadata(new MediaMetadata.Builder()
@@ -1034,50 +997,6 @@ public final class PlaybackService extends Service {
         mediaSession.setPlaybackState(publishedPlaybackState);
         // Opening the library alone must not take media buttons from another app.
         mediaSession.setActive(song != null);
-        String diagnosticState = "state=" + state + " active=" + mediaSession.isActive()
-                + " loading=" + loading + " playWhenReady="
-                + (player != null && player.getPlayWhenReady()) + " playing=" + isPlaying();
-        if (!diagnosticState.equals(diagnosticPlaybackState)) {
-            diagnosticPlaybackState = diagnosticState;
-            MediaDiagnostics.record("session", diagnosticState);
-        }
-    }
-
-    public String getMediaDiagnostics() {
-        StringBuilder report = new StringBuilder("当前播放快照（不含歌名、服务器或登录信息）\n");
-        report.append("service=running sessionActive=").append(mediaSession != null && mediaSession.isActive())
-                .append("\nmode=").append(mode).append(" loading=").append(loading)
-                .append(" clientConfigured=").append(client != null)
-                .append("\nsequenceQueueSize=").append(sequenceQueue.size())
-                .append(" queueIndex=").append(sequenceIndex)
-                .append(" selectionCount=").append(diagnosticSelectionCount).append('\n');
-        if (player != null) {
-            report.append("playerState=").append(player.getPlaybackState())
-                    .append(" playWhenReady=").append(player.getPlayWhenReady())
-                    .append(" isPlaying=").append(player.isPlaying()).append('\n');
-        } else report.append("player=none\n");
-        if (publishedPlaybackState != null) {
-            report.append("appPublishedState=").append(publishedPlaybackState.getState())
-                    .append(" actions=").append(publishedPlaybackState.getActions())
-                    .append(" activeQueueItemId=").append(publishedPlaybackState.getActiveQueueItemId()).append('\n');
-        }
-        if (mediaSession != null) {
-            try {
-                android.media.session.MediaController controller = mediaSession.getController();
-                PlaybackState systemState = controller.getPlaybackState();
-                MediaMetadata metadata = controller.getMetadata();
-                List<MediaSession.QueueItem> queue = controller.getQueue();
-                report.append("systemSessionFlags=").append(controller.getFlags())
-                        .append(" systemState=").append(systemState == null ? "none" : systemState.getState())
-                        .append(" systemQueueSize=").append(queue == null ? 0 : queue.size())
-                        .append("\nsystemTitlePresent=").append(metadata != null && metadata.containsKey(MediaMetadata.METADATA_KEY_TITLE))
-                        .append(" systemMediaIdPresent=").append(metadata != null && metadata.containsKey(MediaMetadata.METADATA_KEY_MEDIA_ID))
-                        .append('\n');
-            } catch (RuntimeException error) {
-                report.append("systemSnapshot=unavailable ").append(error.getClass().getSimpleName()).append('\n');
-            }
-        }
-        return report.append("\n").append(MediaDiagnostics.report()).toString();
     }
 
     private int findInSequence(Song song) {
@@ -1306,7 +1225,6 @@ public final class PlaybackService extends Service {
     @Override
     public void onDestroy() {
         cancelRadioRequest();
-        MediaDiagnostics.record("service", "destroyed");
         handler.removeCallbacks(progressTask);
         radioExecutor.shutdownNow();
         lyricsExecutor.shutdownNow();

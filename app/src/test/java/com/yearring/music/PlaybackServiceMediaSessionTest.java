@@ -62,7 +62,6 @@ public class PlaybackServiceMediaSessionTest {
 
     @Before
     public void setUp() {
-        MediaDiagnostics.clear();
         controller = Robolectric.buildService(PlaybackService.class).create();
         service = controller.get();
         session = ReflectionHelpers.getField(service, "mediaSession");
@@ -72,7 +71,6 @@ public class PlaybackServiceMediaSessionTest {
     @After
     public void tearDown() {
         if (controller != null) controller.destroy();
-        MediaDiagnostics.clear();
     }
 
     @Test
@@ -215,38 +213,6 @@ public class PlaybackServiceMediaSessionTest {
         callback.onSkipToQueueItem(sequentialId);
         callback.onSkipToQueueItem(recording.queue.get(0).getQueueId());
         assertSame(songs.get(1), service.current());
-    }
-
-    @Test
-    public void diagnosticsDoNotExposeMediaOrCredentialsAndDoNotMutatePlayback() {
-        List<Song> songs = selectQueue(1);
-        service.setClient(new SubsonicClient(new ServerConfig("https://private-host.invalid",
-                "private-user-marker", "private-secret-marker", false)));
-        ReflectionHelpers.setField(service, "streamOverrideUrl", "https://private-radio.invalid/token-marker");
-        FakePlayer player = installPlayer();
-        player.playing = true;
-        player.playWhenReady = true;
-        player.position = 12_345L;
-        notifyPlayback();
-        PlaybackState beforeState = publishedState();
-        MediaQueueProjection.Snapshot beforeQueue = ReflectionHelpers.getField(service, "publishedQueue");
-
-        String report = service.getMediaDiagnostics();
-        service.getMediaDiagnostics();
-
-        for (String privateValue : new String[] {songs.get(1).title, "private-host.invalid",
-                "private-user-marker", "private-secret-marker", "private-radio.invalid", "token-marker"}) {
-            assertFalse("Report exposed " + privateValue, report.contains(privateValue));
-        }
-        assertTrue(report.contains("clientConfigured=true"));
-        assertTrue(report.contains("playWhenReady=true"));
-        assertSame(songs.get(1), service.current());
-        assertSame(beforeState, publishedState());
-        assertSame(beforeQueue, ReflectionHelpers.getField(service, "publishedQueue"));
-        assertEquals(12_345L, player.position);
-        assertTrue(player.playing);
-        assertTrue(player.playWhenReady);
-        assertEquals(0, player.pauseCalls + player.playCalls + player.seekCalls + player.releaseCalls);
     }
 
     @Test

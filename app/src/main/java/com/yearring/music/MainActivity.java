@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.ComponentName;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
@@ -34,11 +32,13 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.nio.charset.Charset;
 import java.text.Collator;
 import java.time.Instant;
@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity implements PlaybackService.Listener {
     private MusicTheme.Palette theme;
@@ -106,6 +107,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private String displayedSongId = "";
     private int smartModeGeneration;
     private SongSortMode songSortMode = SongSortMode.ADDED_DESC;
+    private static final int REQ_INSTALL_PERMISSION = 2001;
+    private final AppUpdater updater = new AppUpdater();
+    private Dialog updateProgressDialog;
+    private AtomicBoolean activeUpdateCancel;
+    private File pendingInstallApk;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override
@@ -807,10 +813,11 @@ public final class MainActivity extends Activity implements PlaybackService.List
             });
         });
 
-        Button mediaDiagnostics = secondaryButton("车载蓝牙诊断");
-        page.addView(mediaDiagnostics, matchHeight(56));
-        addTopMargin(mediaDiagnostics, 12);
-        mediaDiagnostics.setOnClickListener(view -> showMediaDiagnostics());
+        Button checkUpdate = secondaryButton("检查更新");
+        checkUpdate.setTag("check_update");
+        page.addView(checkUpdate, matchHeight(56));
+        addTopMargin(checkUpdate, 12);
+        checkUpdate.setOnClickListener(view -> checkForUpdates(checkUpdate));
 
         Button logout = secondaryButton("更换服务器");
         logout.setTextColor(ACCENT);
@@ -845,11 +852,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         addTopMargin(about, 24);
     }
 
-    private String mediaDiagnosticsReport() {
-        return playback == null ? "播放服务尚未连接\n" + MediaDiagnostics.report()
-                : playback.getMediaDiagnostics();
-    }
-
     private void showThemePicker() {
         MusicTheme.Mode[] modes = MusicTheme.Mode.values();
         String[] labels = {"深色", "浅色", "跟随系统"};
@@ -866,62 +868,215 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 .show();
     }
 
-    private void showMediaDiagnostics() {
+    private void checkForUpdates(Button trigger) {
+        trigger.setEnabled(false);
+        trigger.setText("正在检查更新…");
+        io.execute(() -> {
+            try {
+                AppUpdater.ReleaseInfo release = updater.checkLatest(BuildConfig.VERSION_NAME);
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    trigger.setEnabled(true);
+                    trigger.setText("检查更新");
+                    if (!release.hasUpdate) {
+                        toast("当前已是最新版本（v" + BuildConfig.VERSION_NAME + "）");
+                    } else {
+                        showUpdateAvailableDialog(release);
+                    }
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
+                    trigger.setEnabled(true);
+                    trigger.setText("检查更新");
+                    message("检查更新失败", readableUpdateError(error));
+                });
+            }
+        });
+    }
+
+    private void showUpdateAvailableDialog(AppUpdater.ReleaseInfo release) {
         ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = column(16);
-        layout.setPadding(dp(18), dp(12), dp(18), dp(12));
+        LinearLayout layout = column(0);
+        layout.setPadding(dp(20), dp(12), dp(20), dp(8));
         scroll.addView(layout, matchWrap());
-        TextView instructions = text("先播放音乐，再按方向盘上一首、下一首和播放/暂停，"
-                + "然后回来复制报告。请停车后操作手机。记录只保留在本机内存，不含服务器或登录信息。", 14, INK, Typeface.NORMAL);
-        layout.addView(instructions, matchWrap());
-        Button clear = secondaryButton("清空旧记录，开始一次测试");
-        layout.addView(clear, matchHeight(48));
-        addTopMargin(clear, 12);
-        TextView report = text(mediaDiagnosticsReport(), 12, INK, Typeface.NORMAL);
-        report.setTypeface(Typeface.MONOSPACE);
-        report.setTextIsSelectable(true);
-        layout.addView(report, matchWrap());
-        addTopMargin(report, 12);
-        clear.setOnClickListener(view -> {
-            MediaDiagnostics.clear();
-            MediaDiagnostics.record("diagnostic", "test_started");
-            report.setText(mediaDiagnosticsReport());
-        });
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("车载蓝牙诊断 · " + BuildConfig.VERSION_NAME)
+
+        String meta = "当前版本：v" + BuildConfig.VERSION_NAME
+                + "  →  最新版本：" + release.displayVersion
+                + (release.apkSize > 0 ? "\n安装包大小：" + AppUpdater.formatSize(release.apkSize) : "");
+        TextView metaView = text(meta, 14, ACCENT, Typeface.BOLD);
+        metaView.setSingleLine(false);
+        metaView.setMaxLines(4);
+        layout.addView(metaView, matchWrap());
+
+        String notesBody = Compat.isBlank(release.notes) ? "包含功能优化与问题修复。" : release.notes;
+        TextView notesView = text(notesBody, 14, INK, Typeface.NORMAL);
+        notesView.setSingleLine(false);
+        notesView.setEllipsize(null);
+        layout.addView(notesView, matchWrap());
+        addTopMargin(notesView, 12);
+
+        new AlertDialog.Builder(this)
+                .setTitle("发现新版本 " + release.displayVersion)
                 .setView(scroll)
-                .setPositiveButton("复制报告", null)
-                .setNeutralButton("刷新", null)
-                .setNegativeButton("关闭", null)
+                .setNegativeButton("稍后", null)
+                .setPositiveButton("立即更新", (dialog, which) -> startInAppUpdate(release))
+                .show();
+    }
+
+    private void startInAppUpdate(AppUpdater.ReleaseInfo release) {
+        if (activeUpdateCancel != null) {
+            activeUpdateCancel.set(true);
+        }
+        if (updateProgressDialog != null) {
+            updateProgressDialog.dismiss();
+            updateProgressDialog = null;
+        }
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        activeUpdateCancel = cancelled;
+
+        LinearLayout box = column(0);
+        box.setPadding(dp(22), dp(16), dp(22), dp(12));
+        TextView statusText = text("正在连接 GitHub 下载安装包…", 14, INK, Typeface.NORMAL);
+        statusText.setSingleLine(false);
+        statusText.setMaxLines(3);
+        box.addView(statusText, matchWrap());
+
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setIndeterminate(true);
+        box.addView(bar, matchWrap());
+        addTopMargin(bar, 14);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("正在更新到 " + release.displayVersion)
+                .setView(box)
+                .setNegativeButton("取消", (d, which) -> cancelled.set(true))
                 .create();
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view ->
-                    report.setText(mediaDiagnosticsReport()));
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                String latest = mediaDiagnosticsReport();
-                report.setText(latest);
-                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
-                if (clipboard != null) {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Gerbee 车载蓝牙诊断", latest));
-                    toast("诊断报告已复制");
-                }
-            });
-        });
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        updateProgressDialog = dialog;
         dialog.show();
+
+        Context appContext = getApplicationContext();
+        io.execute(() -> {
+            try {
+                File verifiedApk = updater.downloadAndVerify(appContext, release, (downloaded, total) ->
+                        main.post(() -> {
+                            if (cancelled.get() || isDestroyed() || isFinishing() || !dialog.isShowing()) {
+                                return;
+                            }
+                            if (total > 0L) {
+                                int permille = (int) Math.min(1000L, (downloaded * 1000L) / total);
+                                int percent = permille / 10;
+                                bar.setIndeterminate(false);
+                                bar.setProgress(permille);
+                                statusText.setText("正在下载安装包… " + percent + "%（"
+                                        + AppUpdater.formatSize(downloaded) + " / "
+                                        + AppUpdater.formatSize(total) + "）");
+                            } else {
+                                bar.setIndeterminate(true);
+                                statusText.setText("正在下载安装包… 已下载 "
+                                        + AppUpdater.formatSize(downloaded));
+                            }
+                        }), cancelled);
+                main.post(() -> {
+                    dismissUpdateDialog(dialog);
+                    if (cancelled.get() || isDestroyed() || isFinishing()) return;
+                    promptOrInstallApk(verifiedApk);
+                });
+            } catch (AppUpdater.CancelledException ignored) {
+                main.post(() -> {
+                    dismissUpdateDialog(dialog);
+                    if (!isDestroyed() && !isFinishing()) {
+                        toast("已取消更新");
+                    }
+                });
+            } catch (Exception error) {
+                main.post(() -> {
+                    dismissUpdateDialog(dialog);
+                    if (!cancelled.get() && !isDestroyed() && !isFinishing()) {
+                        message("更新失败", readableUpdateError(error));
+                    }
+                });
+            }
+        });
+    }
+
+    private void dismissUpdateDialog(Dialog dialog) {
+        if (dialog != null && dialog.isShowing()) {
+            try {
+                dialog.dismiss();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (updateProgressDialog == dialog) {
+            updateProgressDialog = null;
+        }
+    }
+
+    private void promptOrInstallApk(File apkFile) {
+        if (apkFile == null || !apkFile.isFile()) {
+            message("安装失败", "安装包文件不存在，请重新检查更新");
+            return;
+        }
+        if (!AppUpdater.canInstallPackages(this)) {
+            pendingInstallApk = apkFile;
+            new AlertDialog.Builder(this)
+                    .setTitle("需要开启安装权限")
+                    .setMessage("新版本安装包已下载并通过 SHA-256 校验。\n\n"
+                            + "首次应用内直接更新需要开启「允许安装未知应用」权限，开启后返回即可自动开始安装。")
+                    .setNegativeButton("取消", (d, w) -> pendingInstallApk = null)
+                    .setPositiveButton("去开启", (d, w) -> {
+                        try {
+                            startActivityForResult(
+                                    AppUpdater.unknownSourcesSettingsIntent(this),
+                                    REQ_INSTALL_PERMISSION
+                            );
+                        } catch (RuntimeException error) {
+                            pendingInstallApk = null;
+                            message("无法打开权限设置", "请在系统设置中允许 Gerbee随身听 安装未知应用后重试。");
+                        }
+                    })
+                    .show();
+            return;
+        }
+        pendingInstallApk = null;
+        try {
+            AppUpdater.installApk(this, apkFile);
+            toast("正在启动覆盖更新…");
+        } catch (Exception error) {
+            message("安装失败", readableUpdateError(error));
+        }
     }
 
     @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        int key = event.getKeyCode();
-        if (key == KeyEvent.KEYCODE_HEADSETHOOK || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                || key == KeyEvent.KEYCODE_MEDIA_STOP || key == KeyEvent.KEYCODE_MEDIA_NEXT
-                || key == KeyEvent.KEYCODE_MEDIA_PREVIOUS || key == KeyEvent.KEYCODE_MEDIA_REWIND
-                || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || key == KeyEvent.KEYCODE_MEDIA_PLAY
-                || key == KeyEvent.KEYCODE_MEDIA_PAUSE || key == KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD
-                || key == KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD) {
-            MediaDiagnostics.recordKey("activity", event, "unknown");
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_INSTALL_PERMISSION && pendingInstallApk != null) {
+            File apk = pendingInstallApk;
+            if (AppUpdater.canInstallPackages(this)) {
+                pendingInstallApk = null;
+                promptOrInstallApk(apk);
+            } else {
+                toast("尚未开启安装权限，未执行更新");
+            }
         }
-        return super.dispatchKeyEvent(event);
+    }
+
+    private String readableUpdateError(Exception error) {
+        if (error instanceof AppUpdater.UpdateException && Compat.isNotBlank(error.getMessage())) {
+            return error.getMessage();
+        }
+        String msg = error == null ? null : error.getMessage();
+        if (msg != null) {
+            if (msg.contains("Unable to resolve host")) return "无法连接 GitHub，请检查网络";
+            if (msg.contains("timeout") || msg.contains("timed out")) return "连接 GitHub 超时，请稍后重试";
+            if (msg.contains("Connection refused") || msg.contains("Connection reset")) {
+                return "GitHub 连接中断，请稍后重试";
+            }
+        }
+        return "无法从 GitHub 获取更新，请检查网络后重试";
     }
 
     private LinearLayout page(String title, String subtitle) {
@@ -1920,6 +2075,8 @@ public final class MainActivity extends Activity implements PlaybackService.List
     @Override
     protected void onDestroy() {
         smartModeGeneration++;
+        if (activeUpdateCancel != null) activeUpdateCancel.set(true);
+        if (updateProgressDialog != null) updateProgressDialog.dismiss();
         if (playerDialog != null) playerDialog.dismiss();
         main.removeCallbacksAndMessages(null);
         if (playback != null) playback.removeListener(this);

@@ -16,7 +16,6 @@ final class PlaybackMediaSessionCallback extends MediaSession.Callback {
         void previous();
         void seekTo(long position);
         void skipToQueueItem(long id);
-        default String controllerPackage() { return "unknown"; }
     }
 
     private final Controls controls;
@@ -30,7 +29,6 @@ final class PlaybackMediaSessionCallback extends MediaSession.Callback {
         if (intent == null || !Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) return false;
         Parcelable extra = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
         if (!(extra instanceof KeyEvent event)) return false;
-        MediaDiagnostics.recordKey("session", event, controls.controllerPackage());
         int key = event.getKeyCode();
         boolean supported = switch (key) {
             case KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
@@ -52,7 +50,6 @@ final class PlaybackMediaSessionCallback extends MediaSession.Callback {
 
     private void recordCommand(String command) {
         Log.d("GerbeeMedia", command);
-        MediaDiagnostics.recordCommand(command, controls.controllerPackage());
     }
 
     @Override public void onPlay() { recordCommand("play"); controls.play(); }

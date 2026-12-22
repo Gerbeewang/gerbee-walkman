@@ -56,7 +56,6 @@ public class PlaybackServiceGenreRadioTest {
     private FakePlayer player;
 
     @Before public void setUp() throws Exception {
-        MediaDiagnostics.clear();
         setLibrary(List.of());
         server = new LoopbackSubsonicServer(uri -> {
             String path = uri.split("\\?", 2)[0];
@@ -90,7 +89,6 @@ public class PlaybackServiceGenreRadioTest {
     @After public void tearDown() {
         if (controller != null) controller.destroy();
         if (server != null) server.close();
-        MediaDiagnostics.clear();
     }
 
     @Test public void emptyGenreCannotSilentlyEnableUnfilteredRadio() {

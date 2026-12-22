@@ -33,20 +33,14 @@ public final class MediaButtonReceiver extends BroadcastReceiver {
         if (intent == null || !Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) return;
         Parcelable event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
         MediaSession session = activeSession;
-        if (event instanceof KeyEvent keyEvent) {
-            MediaDiagnostics.recordKey("broadcast", keyEvent, "unknown");
-        }
         // A stopped process has no restored queue; never start an empty foreground service.
         if (session == null || !(event instanceof KeyEvent keyEvent)) {
-            MediaDiagnostics.record("broadcast", "ignored session=" + (session != null)
-                    + " key=" + (event instanceof KeyEvent));
             return;
         }
         // Defence in depth: even if the component is reached, only dispatch while the session is
         // actually active. There is no reliable caller identity on API < 34, so the manifest's
         // android:exported="false" is the real control.
-        boolean forwarded = session.getController().dispatchMediaButtonEvent(keyEvent);
-        MediaDiagnostics.record("broadcast", "forwarded=" + forwarded + " key=" + keyEvent.getKeyCode());
+        session.getController().dispatchMediaButtonEvent(keyEvent);
     }
 }
 

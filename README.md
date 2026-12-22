@@ -6,13 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.0.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.0.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.0.1.sha256.txt` 核对文件 SHA-256 校验值。
+- **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`2.0`（versionCode 15，安全审计修复版）
+- 版本：`2.0.1`（versionCode 16，新增应用内自动更新、移除车载蓝牙诊断）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -26,6 +27,12 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 收藏本地缓存、服务器封面、可拖动播放进度条
 - 网络收音机搜索和播放
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
+- 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 2.0.1：应用内直接更新与精简设置
+
+- 设置页新增「检查更新」：自动查询 `Gerbeewang/gerbee-walkman` 最新 GitHub Release，发现新版后在应用内下载 APK（支持实时进度与随时取消），校验 SHA-256、应用包名与版本号后直接通过系统 `PackageInstaller` 覆盖更新。
+- 移除设置页中的「车载蓝牙诊断」调试入口及进程内诊断记录器（保留车载蓝牙与方向盘媒体控制本身）。
 
 ## 2.0：安全审计修复
 
@@ -129,6 +136,7 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 ## 隐私说明
 
 - 音乐元数据、封面与音频流只发送到你填写的 Subsonic / OpenSubsonic 服务器。
+- 点击「设置 → 检查更新」时，应用会向 GitHub 官方接口（`api.github.com` / `github.com`）查询最新 Release 并在确认更新后下载官方签名安装包，不自动后台静默联网检查。
 - 显示歌词时，应用会把**歌手名、歌曲名、专辑名和时长**发送到第三方歌词服务
   `https://lrclib.net`，用于查询 LRC 歌词。该请求不包含服务器地址、用户名或密码，
   但歌词服务仍会看到你的 IP 地址。若不需要此功能，可以不打开歌词页面。

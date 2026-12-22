@@ -7,8 +7,10 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# MediaSession / notification receivers are referenced by name from the framework.
+# MediaSession / notification / update components referenced by the framework.
 -keep class com.yearring.music.MediaButtonReceiver { *; }
+-keep class com.yearring.music.AppUpdateReceiver { *; }
+-keep class com.yearring.music.UpdateApkProvider { *; }
 
 # Keep annotations used by AndroidX Media3.
 -keep class androidx.media3.** { *; }

@@ -71,7 +71,6 @@ public class PlaybackMediaSessionCallbackTest {
 
     @Before
     public void setUp() {
-        MediaDiagnostics.clear();
         controls = new FakeControls();
         callback = new PlaybackMediaSessionCallback(controls);
         session = new MediaSession(RuntimeEnvironment.getApplication(), "GerbeeCallbackTest");
@@ -85,7 +84,6 @@ public class PlaybackMediaSessionCallbackTest {
     @After
     public void tearDown() {
         session.release();
-        MediaDiagnostics.clear();
     }
 
     @Test
@@ -123,36 +121,24 @@ public class PlaybackMediaSessionCallbackTest {
 
         assertEquals(Arrays.asList("queue:" + id, "queue:" + Long.MAX_VALUE,
                 "queue:" + MediaSession.QueueItem.UNKNOWN_ID), controls.events);
-        assertTrue(MediaDiagnostics.report().contains("commandCount=3"));
     }
 
     @Test
-    public void diagnosticsObserveUnsupportedAndRepeatedKeysWithoutChangingDispatch() {
-        controls.controller = "com.android.bluetooth";
+    public void unsupportedAndRepeatedKeysDoNotChangeDispatch() {
         assertFalse(dispatchMediaButton(mediaKey(10001, KeyEvent.ACTION_DOWN, 0)));
         assertTrue(dispatchMediaButton(mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.ACTION_DOWN, 0)));
         assertTrue(dispatchMediaButton(mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.ACTION_DOWN, 1)));
         assertTrue(dispatchMediaButton(mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.ACTION_UP, 0)));
 
         assertEquals(Arrays.asList("next"), controls.events);
-        String report = MediaDiagnostics.report();
-        assertTrue(report.contains("keyEventCount=4 commandCount=1"));
-        assertTrue(report.contains("keyCode=10001"));
-        assertTrue(report.contains("action=ACTION_UP"));
-        assertTrue(report.contains("repeat=1"));
-        assertTrue(report.contains("controller=com.android.bluetooth"));
     }
 
     @Test
-    public void fastForwardAndRewindAreLoggedOnceAndStillSelectAdjacentTracks() {
+    public void fastForwardAndRewindSelectAdjacentTracks() {
         callback.onFastForward();
         callback.onRewind();
 
         assertEquals(Arrays.asList("next", "previous"), controls.events);
-        String report = MediaDiagnostics.report();
-        assertTrue(report.contains("keyEventCount=0 commandCount=2"));
-        assertTrue(report.contains("name=fast_forward"));
-        assertTrue(report.contains("name=rewind"));
     }
 
     @Test
@@ -419,7 +405,6 @@ public class PlaybackMediaSessionCallbackTest {
 
     private static final class FakeControls implements PlaybackMediaSessionCallback.Controls {
         final List<String> events = new ArrayList<>();
-        String controller = "unknown";
 
         @Override public void play() { events.add("play"); }
         @Override public void pause() { events.add("pause"); }
@@ -428,6 +413,5 @@ public class PlaybackMediaSessionCallbackTest {
         @Override public void previous() { events.add("previous"); }
         @Override public void seekTo(long position) { events.add("seek:" + position); }
         @Override public void skipToQueueItem(long id) { events.add("queue:" + id); }
-        @Override public String controllerPackage() { return controller; }
     }
 }
