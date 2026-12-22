@@ -29,10 +29,8 @@ import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 
 import java.security.SecureRandom;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,7 +57,6 @@ public final class PlaybackService extends Service {
     private static final String ACTION_TOGGLE = "com.yearring.music.TOGGLE";
     private static final String ACTION_NEXT = "com.yearring.music.NEXT";
     private static final String ACTION_PREVIOUS = "com.yearring.music.PREVIOUS";
-    private static final int RANDOM_HISTORY_LIMIT = 20;
     private static final String PREFS_AUDIO = "gerbee_audio_settings";
     private static final String KEY_EQ_PRESET = "equalizer_preset";
     private static final String KEY_EQ_CUSTOM = "equalizer_custom";
@@ -73,7 +70,6 @@ public final class PlaybackService extends Service {
     private final List<Song> sequenceQueue = new ArrayList<>();
     private final List<Song> randomDeck = new ArrayList<>();
     private final List<Listener> listeners = new ArrayList<>();
-    private final Deque<String> randomHistory = new ArrayDeque<>();
     private final RandomPlaybackHistory playbackHistory = new RandomPlaybackHistory(200);
     private final int[] customEqualizerLevels = {0, 0, 0, 0, 0};
     private final SecureRandom random = new SecureRandom();
@@ -89,11 +85,6 @@ public final class PlaybackService extends Service {
     /** False after a terminal playback error: the 500 ms ticker must not recreate the notification. */
     private boolean foregroundActive;
     private Mode mode = Mode.SEQUENTIAL;
-    private Integer radioFromYear;
-    private Integer radioToYear;
-    private String radioGenre;
-    private Song genreSeed;
-    private List<Song> genrePool;
     private boolean radioRequestPending;
     private String streamOverrideUrl;
     private LyricsDocument currentLyrics = LyricsDocument.empty();
@@ -103,6 +94,7 @@ public final class PlaybackService extends Service {
     private PlaybackMediaSessionCallback mediaSessionCallback;
     private final MediaQueueProjection mediaQueueProjection = new MediaQueueProjection();
     private MediaQueueProjection.Snapshot publishedQueue;
+    private String publishedQueueTitle = "";
     private PlaybackState publishedPlaybackState;
     private long sequenceQueueRevision;
     private int radioGeneration;
@@ -113,8 +105,7 @@ public final class PlaybackService extends Service {
     private enum Mode {
         SEQUENTIAL,
         RANDOM_ALL,
-        RANDOM_YEAR,
-        RANDOM_GENRE
+        REPEAT_ONE
     }
 
     private final Runnable progressTask = new Runnable() {
@@ -169,7 +160,6 @@ public final class PlaybackService extends Service {
     public void setClient(SubsonicClient client) {
         if (this.client != client) {
             cancelRadioRequest();
-            genrePool = null;
         }
         this.client = client;
     }
@@ -222,14 +212,19 @@ public final class PlaybackService extends Service {
     }
 
     public void playQueue(List<Song> songs, int index) {
+        playQueueInMode(songs, index, Mode.SEQUENTIAL);
+    }
+
+    public void playRepeatOne(List<Song> songs, int index) {
+        playQueueInMode(songs, index, Mode.REPEAT_ONE);
+    }
+
+    private void playQueueInMode(List<Song> songs, int index, Mode targetMode) {
         if (songs == null || songs.isEmpty() || client == null) return;
         cancelRadioRequest();
         playbackHistory.reset(null);
-        mode = Mode.SEQUENTIAL;
+        mode = targetMode;
         streamOverrideUrl = null;
-        radioFromYear = null;
-        radioToYear = null;
-        radioGenre = null;
         resetRandomDeck();
         sequenceQueueRevision++;
         sequenceQueue.clear();
@@ -240,67 +235,27 @@ public final class PlaybackService extends Service {
         prepareCurrent();
     }
 
-    public void playRadio(
-            Song seed,
-            List<Song> source,
-            int sourceIndex,
-            Integer fromYear,
-            Integer toYear,
-            String genre
-    ) {
-        if (seed == null || client == null) return;
-        if (genre != null && !GenreRadioSelector.hasGenre(seed)) {
-            notifyError("这首歌没有有效的风格标签，请先在音乐服务器补充标签");
-            return;
-        }
-        cancelRadioRequest();
-        if (source != null && !source.isEmpty()) {
-            sequenceQueueRevision++;
-            sequenceQueue.clear();
-            sequenceQueue.addAll(source);
-            sequenceIndex = Math.max(0, Math.min(sourceIndex, source.size() - 1));
-        }
-        radioFromYear = fromYear;
-        radioToYear = toYear;
-        radioGenre = genre;
-        genreSeed = genre == null ? null : seed;
-        genrePool = null;
-        streamOverrideUrl = null;
-        resetRandomDeck();
-        mode = genre != null ? Mode.RANDOM_GENRE : Mode.RANDOM_YEAR;
-        playbackHistory.reset(seed);
-        currentSong = seed;
-        rememberRandomSong(seed);
-        notifyMode();
-        prepareCurrent();
-    }
-
     public void playPureRandomRadio() {
         if (client == null) return;
         cancelRadioRequest();
         enterRandomHistory();
         mode = Mode.RANDOM_ALL;
         streamOverrideUrl = null;
-        radioFromYear = null;
-        radioToYear = null;
-        radioGenre = null;
         resetRandomDeck();
         notifyMode();
-        if (currentSong == null) loadNextRadioSong();
+        if (currentSong == null) loadNextDeckSong();
     }
 
     public String modeLabel() {
         return switch (mode) {
             case SEQUENTIAL -> "顺序播放";
             case RANDOM_ALL -> "完全随机";
-            case RANDOM_YEAR -> "年代随机";
-            case RANDOM_GENRE -> "风格随机";
+            case REPEAT_ONE -> "单曲循环";
         };
     }
 
     public String modeDescription() {
-        return mode == Mode.RANDOM_GENRE && genreSeed != null
-                ? "风格 · " + GenreRadioSelector.description(genreSeed) : modeLabel();
+        return modeLabel();
     }
 
     public String[] equalizerPresetLabels() {
@@ -381,9 +336,17 @@ public final class PlaybackService extends Service {
     }
 
     public void switchToSequential() {
+        switchToQueueBackedMode(Mode.SEQUENTIAL);
+    }
+
+    public void switchToRepeatOne() {
+        switchToQueueBackedMode(Mode.REPEAT_ONE);
+    }
+
+    private void switchToQueueBackedMode(Mode targetMode) {
         cancelRadioRequest();
         playbackHistory.reset(null);
-        mode = Mode.SEQUENTIAL;
+        mode = targetMode;
         streamOverrideUrl = null;
         resetRandomDeck();
         int located = findInSequence(currentSong);
@@ -408,7 +371,7 @@ public final class PlaybackService extends Service {
                 final List<Song> loaded = allSongs;
                 handler.post(() -> {
                     if (requestGeneration != radioGeneration || client != requestedClient
-                            || mode != Mode.SEQUENTIAL) return;
+                            || (mode != Mode.SEQUENTIAL && mode != Mode.REPEAT_ONE)) return;
                     sequenceQueueRevision++;
                     sequenceQueue.clear();
                     sequenceQueue.addAll(loaded);
@@ -425,50 +388,10 @@ public final class PlaybackService extends Service {
         enterRandomHistory();
         mode = Mode.RANDOM_ALL;
         streamOverrideUrl = null;
-        radioFromYear = null;
-        radioToYear = null;
-        radioGenre = null;
         resetRandomDeck();
         notifyMode();
         updateNotification();
-        if (currentSong == null) loadNextRadioSong();
-    }
-
-    public void switchToRadio(Integer fromYear, Integer toYear, String genre) {
-        if (genre != null && !GenreRadioSelector.hasGenre(currentSong)) {
-            notifyError("当前歌曲没有有效的风格标签，请先在音乐服务器补充标签");
-            return;
-        }
-        cancelRadioRequest();
-        enterRandomHistory();
-        radioFromYear = fromYear;
-        radioToYear = toYear;
-        radioGenre = genre;
-        genreSeed = genre == null ? null : currentSong;
-        genrePool = null;
-        streamOverrideUrl = null;
-        resetRandomDeck();
-        mode = genre != null ? Mode.RANDOM_GENRE : Mode.RANDOM_YEAR;
-        notifyMode();
-        updateNotification();
-    }
-
-    public void switchToGenreRadio(Song seed) {
-        if (seed == null || currentSong == null || !seed.id.equals(currentSong.id)
-                || !GenreRadioSelector.hasGenre(seed)) return;
-        cancelRadioRequest();
-        enterRandomHistory();
-        radioFromYear = null;
-        radioToYear = null;
-        radioGenre = seed.genre;
-        genreSeed = seed;
-        genrePool = null;
-        streamOverrideUrl = null;
-        resetRandomDeck();
-        mode = Mode.RANDOM_GENRE;
-        rememberRandomSong(currentSong);
-        notifyMode();
-        updateNotification();
+        if (currentSong == null) loadNextDeckSong();
     }
 
     private void cancelRadioRequest() {
@@ -477,7 +400,7 @@ public final class PlaybackService extends Service {
     }
 
     private void enterRandomHistory() {
-        if (mode == Mode.SEQUENTIAL) playbackHistory.reset(currentSong);
+        if (mode != Mode.RANDOM_ALL) playbackHistory.reset(currentSong);
         else {
             playbackHistory.record(currentSong);
             playbackHistory.discardForward();
@@ -507,7 +430,7 @@ public final class PlaybackService extends Service {
     }
 
     public void next() {
-        if (mode != Mode.SEQUENTIAL) {
+        if (mode == Mode.RANDOM_ALL) {
             playbackHistory.record(currentSong);
             Song forward = playbackHistory.next();
             if (forward != null) {
@@ -516,10 +439,13 @@ public final class PlaybackService extends Service {
                 prepareCurrent();
                 return;
             }
-            loadNextRadioSong();
+            loadNextDeckSong();
             return;
         }
         if (sequenceQueue.isEmpty()) {
+            if (mode == Mode.REPEAT_ONE && currentSong != null) {
+                replayCurrentTrack();
+            }
             return;
         }
         sequenceIndex = (sequenceIndex + 1) % sequenceQueue.size();
@@ -528,7 +454,7 @@ public final class PlaybackService extends Service {
     }
 
     public void previous() {
-        if (mode != Mode.SEQUENTIAL) {
+        if (mode == Mode.RANDOM_ALL) {
             cancelRadioRequest();
             playbackHistory.record(currentSong);
             Song previous = playbackHistory.previous();
@@ -539,6 +465,9 @@ public final class PlaybackService extends Service {
             return;
         }
         if (sequenceQueue.isEmpty()) {
+            if (mode == Mode.REPEAT_ONE && currentSong != null) {
+                replayCurrentTrack();
+            }
             return;
         }
         sequenceIndex = (sequenceIndex - 1 + sequenceQueue.size()) % sequenceQueue.size();
@@ -548,7 +477,8 @@ public final class PlaybackService extends Service {
 
     private void skipToQueueItem(long id) {
         int index = publishedQueue == null ? -1 : publishedQueue.indexForId(id);
-        if (mode != Mode.SEQUENTIAL || index < 0 || index >= sequenceQueue.size()) {
+        if ((mode != Mode.SEQUENTIAL && mode != Mode.REPEAT_ONE)
+                || index < 0 || index >= sequenceQueue.size()) {
             return;
         }
         cancelRadioRequest();
@@ -557,69 +487,25 @@ public final class PlaybackService extends Service {
         prepareCurrent();
     }
 
-    private void loadNextRadioSong() {
-        if (client == null || loading || radioRequestPending) {
-            return;
-        }
-        if (mode == Mode.RANDOM_ALL) {
-            loadNextDeckSong();
-            return;
-        }
-        final Mode requestedMode = mode;
-        final SubsonicClient requestedClient = client;
-        final Song anchor = genreSeed;
-        final Song current = currentSong;
-        final Song comparison = anchor != null && current != null && anchor.id.equals(current.id) ? anchor : current;
-        final Integer fromYear = radioFromYear;
-        final Integer toYear = radioToYear;
-        final List<Song> cachedPool = genrePool;
-        final List<String> recentHistory = new ArrayList<>(randomHistory);
-        if (requestedMode == Mode.RANDOM_GENRE && !GenreRadioSelector.hasGenre(anchor)) {
-            notifyError("当前歌曲没有有效的风格标签，请先在音乐服务器补充标签");
-            return;
-        }
-        final int requestGeneration = ++radioGeneration;
-        radioRequestPending = true;
-        // Keep the current song playing while metadata is fetched. A query never owns
-        // the player's loading or play/pause state, so cancellation cannot restart it.
-        radioExecutor.execute(() -> {
-            try {
-                List<Song> candidates;
-                if (requestedMode == Mode.RANDOM_GENRE) {
-                    candidates = cachedPool != null ? cachedPool
-                            : GenreRadioSelector.matchingSongs(anchor, requestedClient.allSongs());
-                } else {
-                    candidates = requestedClient.randomSongs(40, fromYear, toYear, null);
-                }
-                final List<Song> resolved = candidates;
-                final Song genreSelection = requestedMode == Mode.RANDOM_GENRE
-                        ? GenreRadioSelector.select(anchor, comparison, resolved, recentHistory, random) : null;
-                handler.post(() -> {
-                    if (requestGeneration != radioGeneration || mode != requestedMode) return;
-                    radioRequestPending = false;
-                    if (requestedMode == Mode.RANDOM_GENRE) genrePool = resolved;
-                    Song nextSong = requestedMode == Mode.RANDOM_GENRE
-                            ? genreSelection
-                            : selectRandomCandidate(resolved, current);
-                    if (nextSong == null) {
-                        notifyError(requestedMode == Mode.RANDOM_GENRE
-                                ? "没有找到与当前歌曲同风格的其他歌曲（" + GenreRadioSelector.description(anchor)
-                                    + "）。请补充曲库风格标签，或手动选择完全随机。"
-                                : "当前随机条件下没有找到其他歌曲");
-                        return;
-                    }
-                    currentSong = nextSong;
-                    rememberRandomSong(nextSong);
-                    prepareCurrent();
-                });
-            } catch (Exception error) {
-                handler.post(() -> {
-                    if (requestGeneration != radioGeneration || mode != requestedMode) return;
-                    radioRequestPending = false;
-                    notifyError(error.getMessage() == null ? "随机选歌失败" : error.getMessage());
-                });
+    void replayCurrentTrack() {
+        Song song = currentSong;
+        if (song == null) return;
+        if (player != null) {
+            loading = false;
+            player.seekTo(0L);
+            player.play();
+            currentLyricIndex = -1;
+            updateLyricLine(0L);
+            long duration = player.getDuration();
+            notifyProgress(0, duration == C.TIME_UNSET ? 0 : safeInt(duration));
+            notifyPlayback();
+            updateNotification();
+            if (streamOverrideUrl == null && client != null) {
+                client.scrobble(song.id, false);
             }
-        });
+            return;
+        }
+        prepareCurrent();
     }
 
     private void loadNextDeckSong() {
@@ -661,9 +547,8 @@ public final class PlaybackService extends Service {
 
     private void prepareCurrent() {
         Song song = currentSong;
-        if (mode != Mode.SEQUENTIAL) {
+        if (mode == Mode.RANDOM_ALL) {
             playbackHistory.record(song);
-            rememberRandomSong(song);
         }
         if (song == null || client == null) {
             return;
@@ -715,7 +600,11 @@ public final class PlaybackService extends Service {
                     notifyPlayback();
                 } else if (state == Player.STATE_ENDED) {
                     if (streamOverrideUrl == null) client.scrobble(song.id, true);
-                    next();
+                    if (mode == Mode.REPEAT_ONE) {
+                        replayCurrentTrack();
+                    } else {
+                        next();
+                    }
                 }
             }
 
@@ -953,12 +842,17 @@ public final class PlaybackService extends Service {
     private void updateMediaSession() {
         if (mediaSession == null) return;
         Song song = currentSong;
+        boolean queueBacked = mode == Mode.SEQUENTIAL || mode == Mode.REPEAT_ONE;
         MediaQueueProjection.Snapshot queue = mediaQueueProjection.update(sequenceQueue,
-                sequenceQueueRevision, sequenceIndex, song, mode == Mode.SEQUENTIAL);
+                sequenceQueueRevision, sequenceIndex, song, queueBacked);
+        String queueTitle = "Gerbee随身听 · " + modeLabel();
         if (queue != publishedQueue) {
             mediaSession.setQueue(queue.items);
-            mediaSession.setQueueTitle("Gerbee随身听 · " + modeLabel());
             publishedQueue = queue;
+        }
+        if (!queueTitle.equals(publishedQueueTitle)) {
+            mediaSession.setQueueTitle(queueTitle);
+            publishedQueueTitle = queueTitle;
         }
         if (song != null) {
             mediaSession.setMetadata(new MediaMetadata.Builder()
@@ -982,7 +876,7 @@ public final class PlaybackService extends Service {
                 | PlaybackState.ACTION_REWIND
                 | PlaybackState.ACTION_STOP
                 | PlaybackState.ACTION_SEEK_TO;
-        if (mode == Mode.SEQUENTIAL && queue.indexForId(queue.activeId) >= 0) {
+        if (queueBacked && queue.indexForId(queue.activeId) >= 0) {
             actions |= PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM;
         }
         int state = song == null ? PlaybackState.STATE_NONE : loading
@@ -1005,21 +899,6 @@ public final class PlaybackService extends Service {
             if (sequenceQueue.get(i).id.equals(song.id)) return i;
         }
         return -1;
-    }
-
-    private Song selectRandomCandidate(List<Song> candidates, Song current) {
-        if (candidates == null || candidates.isEmpty()) return null;
-        List<Song> preferred = new ArrayList<>();
-        List<Song> fallback = new ArrayList<>();
-        for (Song candidate : candidates) {
-            if (candidate == null || Compat.isBlank(candidate.id)) continue;
-            if (current != null && candidate.id.equals(current.id)) continue;
-            fallback.add(candidate);
-            if (!randomHistory.contains(candidate.id)) preferred.add(candidate);
-        }
-        List<Song> pool = preferred.isEmpty() ? fallback : preferred;
-        if (pool.isEmpty()) return null;
-        return pool.get(random.nextInt(pool.size()));
     }
 
     private Song drawFromRandomDeck(List<Song> allSongs, Song current) {
@@ -1049,14 +928,6 @@ public final class PlaybackService extends Service {
 
     private void resetRandomDeck() {
         randomDeck.clear();
-    }
-
-    private void rememberRandomSong(Song song) {
-        if (song == null || Compat.isBlank(song.id)) return;
-        if (mode == Mode.SEQUENTIAL) return;
-        randomHistory.remove(song.id);
-        randomHistory.addLast(song.id);
-        while (randomHistory.size() > RANDOM_HISTORY_LIMIT) randomHistory.removeFirst();
     }
 
     private void notifyError(String message) {

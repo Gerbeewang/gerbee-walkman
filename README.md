@@ -6,14 +6,14 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.1.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.1.1.sha256.txt` 核对文件 SHA-256 校验值。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-2.2.0.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-2.2.0.sha256.txt` 核对文件 SHA-256 校验值。
 - **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
 - 应用名称：Gerbee随身听
 - 包名：`com.yearring.music`
-- 版本：`2.1.1`（versionCode 17，新增自定义图片外观主题）
+- 版本：`2.2.0`（versionCode 18，播放模式调整为顺序播放、完全随机与单曲循环）
 - 最低系统：Android 8.0
 - 目标系统：Android 15
 
@@ -21,7 +21,7 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 - 歌手、专辑、歌曲、服务器歌单和音乐文件夹浏览
 - 自动同步服务器曲库，也可手动扫描和刷新
-- 顺序播放、完全随机、年代随机、风格随机
+- 顺序播放、完全随机、单曲循环
 - FLAC 原始无损播放，失败时回退为兼容转码
 - 同步歌词高亮、手动浏览、恢复自动跟随、点击歌词跳转
 - 收藏本地缓存、服务器封面、可拖动播放进度条
@@ -29,6 +29,11 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 - 后台媒体通知、歌词换句显示、锁屏及耳机控制
 - 深色、浅色、跟随系统与**自定义图片外观**（支持从相册上传背景图、深浅毛玻璃色调与实时遮罩浓度调节）
 - 应用内检查 GitHub Release 更新、校验 SHA-256 并直接覆盖安装
+
+## 2.2.0：单曲循环与播放模式精简
+
+- 播放模式统一为**顺序播放、完全随机、单曲循环**三种：单曲循环模式下当前曲目播放完毕后自动无缝回到开头循环播放；手动点按「上一首 / 下一首」（含锁屏通知、耳机与车载方向盘按键）可切换相邻曲目并继续保持单曲循环；歌曲长按菜单也支持一键「单曲循环播放」。
+- 移除年代随机与风格随机模式及相关曲风匹配代码。
 
 ## 2.1.1：自定义图片外观主题
 

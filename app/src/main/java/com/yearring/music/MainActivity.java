@@ -109,7 +109,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private int lastPosition;
     private int lastDuration;
     private String displayedSongId = "";
-    private int smartModeGeneration;
     private SongSortMode songSortMode = SongSortMode.ADDED_DESC;
     private static final int REQ_INSTALL_PERMISSION = 2001;
     private static final int REQ_PICK_WALLPAPER = 2002;
@@ -179,7 +178,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
     }
 
     private void setClient(ServerConfig serverConfig) {
-        smartModeGeneration++;
         config = serverConfig;
         client = new SubsonicClient(serverConfig);
         if (images != null) images.shutdown();
@@ -492,7 +490,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
         allSongs.setOnClickListener(view ->
                 runSongLoadInto("正在汇总全部歌曲，曲库较大时需要一点时间…", client::allSongs, browser));
 
-        TextView help = text("提示：长按歌曲可创建年代电台、风格电台或加入收藏。", 14, MUTED, Typeface.NORMAL);
+        TextView help = text("提示：长按歌曲可单曲循环播放、加入收藏或归入收藏夹。", 14, MUTED, Typeface.NORMAL);
         page.addView(help, matchWrap());
         addTopMargin(help, 18);
         runSongLoadInto("正在自动加载全部歌曲…", client::allSongs, browser);
@@ -1707,8 +1705,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
     private void showSongMenu(Song song, List<Song> queue, int index) {
         String[] actions = {
                 "播放",
-                "从这首歌创建年代电台",
-                "从这首歌创建风格电台",
+                "单曲循环播放",
                 favorites.isFavorite(song) ? "取消收藏" : "加入收藏",
                 "加入收藏夹"
         };
@@ -1717,13 +1714,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 .setItems(actions, (dialog, which) -> {
                     switch (which) {
                         case 0 -> play(queue, index);
-                        case 1 -> startSmartRadio(song, false, queue, index);
-                        case 2 -> startSmartRadio(song, true, queue, index);
-                        case 3 -> {
+                        case 1 -> playRepeatOne(queue, index);
+                        case 2 -> {
                             Button hidden = smallButton("");
                             toggleFavorite(song, !favorites.isFavorite(song), hidden);
                         }
-                        case 4 -> showFavoriteFolderPicker(song);
+                        case 3 -> showFavoriteFolderPicker(song);
                         default -> {
                         }
                     }
@@ -1731,59 +1727,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 .show();
     }
 
-    private void startSmartRadio(Song seed, boolean byGenre) {
-        startSmartRadio(seed, byGenre, visibleSongs, indexOfSong(visibleSongs, seed));
-    }
-
-    private void startSmartRadio(Song seed, boolean byGenre, List<Song> source, int sourceIndex) {
-        final int request = ++smartModeGeneration;
-        final SubsonicClient requestedClient = client;
-        toast(byGenre ? "正在读取曲风标签…" : "正在读取发行年份…");
-        io.execute(() -> {
-            try {
-                Song resolved = byGenre ? resolveGenreSong(requestedClient, seed) : seed;
-                if (!byGenre && resolved.year <= 0) throw new IllegalStateException("这首歌没有发行年份标签");
-                main.post(() -> {
-                    if (isDestroyed() || request != smartModeGeneration || client != requestedClient) return;
-                    if (playback == null) { toast("播放服务正在启动，请稍后再试"); return; }
-                    startService(new Intent(this, PlaybackService.class));
-                    playback.setClient(requestedClient);
-                    playback.playRadio(resolved, source, sourceIndex,
-                            byGenre ? null : resolved.year - 2, byGenre ? null : resolved.year + 2,
-                            byGenre ? resolved.genre : null);
-                    toast(byGenre ? "已开启风格随机 · " + GenreRadioSelector.description(resolved)
-                            : "已开启 " + (resolved.year - 2) + "–" + (resolved.year + 2) + " 年代电台");
-                });
-            } catch (Exception error) {
-                main.post(() -> {
-                    if (!isDestroyed() && request == smartModeGeneration) message("创建电台失败", readableError(error));
-                });
-            }
-        });
-    }
-
-    private Song resolveGenreSong(SubsonicClient requestedClient, Song seed) throws Exception {
-        if (requestedClient != null) {
-            try {
-                Song full = requestedClient.song(seed.id);
-                if (GenreRadioSelector.hasGenre(full)) return full;
-            } catch (Exception error) {
-                if (!GenreRadioSelector.hasGenre(seed)) throw new IllegalStateException(
-                        "暂时无法读取这首歌的风格标签，请检查网络或在音乐服务器补充标签后重试", error);
-            }
-        }
-        if (GenreRadioSelector.hasGenre(seed)) return seed;
-        throw new IllegalStateException("这首歌没有有效的曲风标签。请在音乐服务器补充民谣、爵士、独立摇滚等标签；语言标签不能代表曲风。");
-    }
-
     private void showModePicker() {
         if (playback == null || playback.current() == null) return;
-        String[] modes = {"顺序播放", "完全随机", "年代随机", "风格随机"};
+        String[] modes = {"顺序播放", "完全随机", "单曲循环"};
         new AlertDialog.Builder(this)
                 .setTitle("播放模式 · " + playback.modeDescription())
                 .setSingleChoiceItems(modes, modeIndex(playback.modeLabel()), (dialog, which) -> {
                     dialog.dismiss();
-                    smartModeGeneration++;
                     switch (which) {
                         case 0 -> {
                             playback.switchToSequential();
@@ -1793,8 +1743,10 @@ public final class MainActivity extends Activity implements PlaybackService.List
                             playback.switchToPureRandom();
                             toast("已切换完全随机");
                         }
-                        case 2 -> switchCurrentToSmartMode(false);
-                        case 3 -> switchCurrentToSmartMode(true);
+                        case 2 -> {
+                            playback.switchToRepeatOne();
+                            toast("已切换单曲循环");
+                        }
                         default -> {
                         }
                     }
@@ -1891,56 +1843,15 @@ public final class MainActivity extends Activity implements PlaybackService.List
                 .show();
     }
 
-    private void switchCurrentToSmartMode(boolean byGenre) {
-        final PlaybackService requestedService = playback;
-        Song seed = requestedService == null ? null : requestedService.current();
-        if (seed == null) return;
-        final int request = ++smartModeGeneration;
-        final SubsonicClient requestedClient = client;
-        toast(byGenre ? "正在读取当前歌曲的曲风标签…" : "正在读取发行年份…");
-        io.execute(() -> {
-            try {
-                Song resolved = byGenre ? resolveGenreSong(requestedClient, seed) : seed;
-                if (!byGenre && resolved.year <= 0) throw new IllegalStateException("当前歌曲没有发行年份标签");
-                main.post(() -> {
-                    if (isDestroyed() || request != smartModeGeneration || playback != requestedService
-                            || client != requestedClient || playback.current() == null
-                            || !playback.current().id.equals(seed.id)) return;
-                    if (byGenre) {
-                        playback.switchToGenreRadio(resolved);
-                        toast("风格随机 · " + GenreRadioSelector.description(resolved) + "，优先匹配同类歌曲");
-                    } else {
-                        playback.switchToRadio(resolved.year - 2, resolved.year + 2, null);
-                        toast("已切换年代随机");
-                    }
-                });
-            } catch (Exception error) {
-                main.post(() -> {
-                    if (!isDestroyed() && request == smartModeGeneration) message("切换模式失败", readableError(error));
-                });
-            }
-        });
-    }
-
     private int modeIndex(String label) {
         return switch (label) {
             case "完全随机" -> 1;
-            case "年代随机" -> 2;
-            case "风格随机" -> 3;
+            case "单曲循环" -> 2;
             default -> 0;
         };
     }
 
-    private int indexOfSong(List<Song> songs, Song target) {
-        if (songs == null || target == null) return 0;
-        for (int i = 0; i < songs.size(); i++) {
-            if (songs.get(i).id.equals(target.id)) return i;
-        }
-        return 0;
-    }
-
     private void play(List<Song> queue, int index) {
-        smartModeGeneration++;
         if (playback == null) {
             toast("播放服务正在启动，请稍后再试");
             return;
@@ -1948,6 +1859,17 @@ public final class MainActivity extends Activity implements PlaybackService.List
         startService(new Intent(this, PlaybackService.class));
         playback.setClient(client);
         playback.playQueue(queue, index);
+    }
+
+    private void playRepeatOne(List<Song> queue, int index) {
+        if (playback == null) {
+            toast("播放服务正在启动，请稍后再试");
+            return;
+        }
+        startService(new Intent(this, PlaybackService.class));
+        playback.setClient(client);
+        playback.playRepeatOne(queue, index);
+        toast("单曲循环播放");
     }
 
     private void openPlayer() {
@@ -2012,7 +1934,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
         main.post(() -> {
             if (isDestroyed()) return;
             if (!displayedSongId.equals(song.id)) {
-                smartModeGeneration++;
                 displayedSongId = song.id;
                 lastPosition = 0;
                 lastDuration = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, (long) song.duration * 1000));
@@ -2273,7 +2194,6 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
     @Override
     protected void onDestroy() {
-        smartModeGeneration++;
         if (activeUpdateCancel != null) activeUpdateCancel.set(true);
         if (updateProgressDialog != null) updateProgressDialog.dismiss();
         if (playerDialog != null) playerDialog.dismiss();
