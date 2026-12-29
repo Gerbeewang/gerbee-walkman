@@ -6,8 +6,8 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 
 ## 下载与安装
 
-- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 下载最新版 `Gerbee-Walkman-3.1.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-3.1.1.sha256.txt` 核对文件 SHA-256 校验值。
-- **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查 GitHub 最新正式版，应用内自动拉取 APK、校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
+- **首次安装**：从 [GitHub Releases](https://github.com/Gerbeewang/gerbee-walkman/releases/latest) 或 [国内镜像下载页](http://www.gerbee.top:18888/mirror/) 下载最新版 `Gerbee-Walkman-3.1.1.apk` 安装（支持同签名旧版直接覆盖升级），可按附带的 `Gerbee-Walkman-3.1.1.sha256.txt` 核对文件 SHA-256 校验值。
+- **应用内更新**：从 `2.0.1` 起，可在「设置 → 检查更新」一键检查最新正式版（优先连接 GitHub，10 秒超时或失败自动切换至国内镜像站），应用内自动拉取 APK、强制校验 SHA-256 与包名后直接调起覆盖更新，无需手动去浏览器下载安装包。
 
 ## 当前版本
 
@@ -172,7 +172,7 @@ Android Subsonic / OpenSubsonic 音乐播放器。
 ## 隐私说明
 
 - 音乐元数据、封面与音频流只发送到你填写的 Subsonic / OpenSubsonic 服务器。
-- 点击「设置 → 检查更新」时，应用会向 GitHub 官方接口（`api.github.com` / `github.com`）查询最新 Release 并在确认更新后下载官方签名安装包，不自动后台静默联网检查。
+- 点击「设置 → 检查更新」时，应用会优先向 GitHub 官方接口（`api.github.com` / `github.com`）查询最新 Release，并在 10 秒超时或连接失败时自动回退至公开镜像站（`http://www.gerbee.top:18888/mirror/Gerbeewang/gerbee-walkman/`）；确认更新后强制校验 SHA-256 与包名再调起覆盖安装，不自动后台静默联网检查。
 - 显示歌词时，应用会把**歌手名、歌曲名、专辑名和时长**发送到第三方歌词服务
   `https://lrclib.net`，用于查询 LRC 歌词。该请求不包含服务器地址、用户名或密码，
   但歌词服务仍会看到你的 IP 地址。若不需要此功能，可以不打开歌词页面。

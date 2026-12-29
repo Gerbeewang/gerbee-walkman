@@ -73,6 +73,228 @@ public class AppUpdaterTest {
                 prod.isAllowedUrl("http://127.0.0.1:8080/a.apk"));
         assertFalse("Must reject non-GitHub domain",
                 prod.isAllowedUrl("https://evil-github.com/a.apk"));
+        assertTrue("Must allow official mirror repo path",
+                prod.isAllowedUrl("http://www.gerbee.top:18888/mirror/Gerbeewang/gerbee-walkman/latest.json"));
+        assertTrue("Must allow official mirror release APK",
+                prod.isAllowedUrl("http://www.gerbee.top:18888/mirror/Gerbeewang/gerbee-walkman/releases/v3.1.1/Gerbee-Walkman-3.1.1.apk"));
+        assertFalse("Must reject mirror path outside repo",
+                prod.isAllowedUrl("http://www.gerbee.top:18888/mirror/other/repo/latest.json"));
+        assertFalse("Must reject unexpected port on mirror host",
+                prod.isAllowedUrl("http://www.gerbee.top:9999/mirror/Gerbeewang/gerbee-walkman/latest.json"));
+    }
+
+    @Test
+    public void checkLatestFallsBackToMirrorWhenGitHubTimesOutOrReturnsError() throws Exception {
+        byte[] apkBytes = "mirror-apk-payload-3.2.0".getBytes(StandardCharsets.UTF_8);
+        String sha = sha256Hex(apkBytes);
+        server = new LoopbackHttpFixture(uri -> {
+            String baseUrl = server.baseUrl();
+            if (uri.startsWith("/gh/")) {
+                return new HttpReply(503, "Service Unavailable", "text/plain", null,
+                        "upstream unavailable".getBytes(StandardCharsets.UTF_8));
+            }
+            if (uri.equals("/mirror/latest.json")) {
+                String json = "{"
+                        + "\"tag_name\":\"v3.2.0\","
+                        + "\"name\":\"Gerbee随身听 3.2.0\","
+                        + "\"mirror_source\":\"gerbee-mirror\","
+                        + "\"body\":\"镜像更新说明\","
+                        + "\"assets\":[{"
+                        + "\"name\":\"Gerbee-Walkman-3.2.0.apk\","
+                        + "\"size\":" + apkBytes.length + ","
+                        + "\"sha256\":\"" + sha + "\","
+                        + "\"browser_download_url\":\"" + baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk\","
+                        + "\"origin_download_url\":\"" + baseUrl + "/gh/releases/download/v3.2.0/Gerbee-Walkman-3.2.0.apk\""
+                        + "}]}";
+                return HttpReply.okJson(json);
+            }
+            return new HttpReply(404, "Not Found", "text/plain", null, new byte[0]);
+        });
+
+        String baseUrl = server.baseUrl();
+        AppUpdater updater = new AppUpdater(
+                baseUrl + "/gh/releases/latest",
+                baseUrl + "/mirror/latest.json",
+                baseUrl + "/mirror",
+                1500, 1500, 1500, true
+        );
+        AppUpdater.ReleaseInfo info = updater.checkLatest("3.1.1");
+        assertTrue(info.hasUpdate);
+        assertTrue(info.isFromMirror());
+        assertEquals(AppUpdater.SOURCE_MIRROR, info.source);
+        assertEquals("国内镜像站", info.sourceDisplayName());
+        assertEquals(sha, info.sha256);
+
+        // When check already came from mirror, candidates must only contain the mirror URL.
+        assertEquals(1, updater.buildDownloadCandidates(info).size());
+        assertTrue(updater.buildDownloadCandidates(info).get(0).fromMirror);
+        assertTrue(updater.buildDownloadCandidates(info).get(0).url.contains("/mirror/releases/"));
+    }
+
+    @Test
+    public void checkLatestFallsBackToMirrorOnGitHubTimeout() throws Exception {
+        String sha = sha256Hex("timeout-mirror-apk".getBytes(StandardCharsets.UTF_8));
+        server = new LoopbackHttpFixture(uri -> {
+            String baseUrl = server.baseUrl();
+            if (uri.startsWith("/gh/")) {
+                try {
+                    Thread.sleep(700L);
+                } catch (InterruptedException ignored) {
+                }
+                return HttpReply.okJson("{}");
+            }
+            String json = "{"
+                    + "\"tag_name\":\"v3.2.0\","
+                    + "\"assets\":[{"
+                    + "\"name\":\"Gerbee-Walkman-3.2.0.apk\","
+                    + "\"size\":18,"
+                    + "\"sha256\":\"" + sha + "\","
+                    + "\"browser_download_url\":\"" + baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk\""
+                    + "}]}";
+            return HttpReply.okJson(json);
+        });
+
+        String baseUrl = server.baseUrl();
+        AppUpdater updater = new AppUpdater(
+                baseUrl + "/gh/releases/latest",
+                baseUrl + "/mirror/latest.json",
+                baseUrl + "/mirror",
+                250, 250, 250, true
+        );
+        AppUpdater.ReleaseInfo info = updater.checkLatest("3.1.1");
+        assertTrue(info.isFromMirror());
+        assertEquals("3.2.0", info.version);
+    }
+
+    @Test
+    public void checkLatestReportsDualSourceErrorWhenBothFail() throws Exception {
+        server = new LoopbackHttpFixture(uri -> new HttpReply(
+                502, "Bad Gateway", "text/plain", null, new byte[0]));
+        String baseUrl = server.baseUrl();
+        AppUpdater updater = new AppUpdater(
+                baseUrl + "/gh/releases/latest",
+                baseUrl + "/mirror/latest.json",
+                baseUrl + "/mirror",
+                1000, 1000, 1000, true
+        );
+        try {
+            updater.checkLatest("3.1.1");
+            fail("Expected dual-source error");
+        } catch (AppUpdater.UpdateException expected) {
+            assertTrue(expected.getMessage().contains("GitHub"));
+            assertTrue(expected.getMessage().contains("国内镜像站"));
+            assertTrue(expected.getMessage().contains("http://www.gerbee.top:18888/mirror/"));
+        }
+    }
+
+    @Test
+    public void downloadFallsBackFromGitHubToMirrorAndVerifiesSha256() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        byte[] apkBytes = "fallback-verified-apk-3.2.0".getBytes(StandardCharsets.UTF_8);
+        String sha = sha256Hex(apkBytes);
+
+        server = new LoopbackHttpFixture(uri -> {
+            if (uri.startsWith("/gh/")) {
+                return new HttpReply(502, "Bad Gateway", "text/plain", null, new byte[0]);
+            }
+            if (uri.startsWith("/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk")) {
+                return HttpReply.okBinary(apkBytes);
+            }
+            return new HttpReply(404, "Not Found", "text/plain", null, new byte[0]);
+        });
+
+        File expectedTarget = new File(AppUpdater.updateDir(context), "Gerbee-Walkman-3.2.0.apk");
+        PackageInfo archiveInfo = new PackageInfo();
+        archiveInfo.packageName = context.getPackageName();
+        archiveInfo.versionName = "3.2.0";
+        archiveInfo.versionCode = BuildConfig.VERSION_CODE + 1;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            archiveInfo.setLongVersionCode(BuildConfig.VERSION_CODE + 1L);
+        }
+        Shadows.shadowOf(context.getPackageManager())
+                .setPackageArchiveInfo(expectedTarget.getAbsolutePath(), archiveInfo);
+
+        String baseUrl = server.baseUrl();
+        AppUpdater updater = new AppUpdater(
+                baseUrl + "/gh/releases/latest",
+                baseUrl + "/mirror/latest.json",
+                baseUrl + "/mirror",
+                1500, 1500, 1500, true
+        );
+        AppUpdater.ReleaseInfo release = new AppUpdater.ReleaseInfo(
+                true, "v3.2.0", "3.2.0", "v3.2.0", "notes",
+                "Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/gh/releases/download/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                "", "",
+                apkBytes.length,
+                sha,
+                AppUpdater.SOURCE_GITHUB
+        );
+        AtomicBoolean switchedStatus = new AtomicBoolean(false);
+        File verified = updater.downloadAndVerify(
+                context,
+                release,
+                null,
+                status -> {
+                    if (status.contains("国内镜像站")) switchedStatus.set(true);
+                },
+                new AtomicBoolean(false)
+        );
+        assertTrue(switchedStatus.get());
+        assertTrue(verified.isFile());
+        assertEquals(apkBytes.length, verified.length());
+    }
+
+    @Test
+    public void downloadFromMirrorRejectsMissingOrMismatchedSha256() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        byte[] apkBytes = "mirror-tampered-apk".getBytes(StandardCharsets.UTF_8);
+        server = new LoopbackHttpFixture(uri -> HttpReply.okBinary(apkBytes));
+        String baseUrl = server.baseUrl();
+
+        AppUpdater updater = new AppUpdater(
+                baseUrl + "/gh/releases/latest",
+                baseUrl + "/mirror/latest.json",
+                baseUrl + "/mirror",
+                1500, 1500, 1500, true
+        );
+
+        AppUpdater.ReleaseInfo missingHash = new AppUpdater.ReleaseInfo(
+                true, "v3.2.0", "3.2.0", "v3.2.0", "",
+                "Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                "", "",
+                apkBytes.length,
+                "",
+                AppUpdater.SOURCE_MIRROR
+        );
+        try {
+            updater.downloadAndVerify(context, missingHash, null, new AtomicBoolean(false));
+            fail("Expected missing SHA-256 on mirror download to be rejected");
+        } catch (AppUpdater.UpdateException expected) {
+            assertTrue(expected.getMessage().contains("SHA-256"));
+        }
+
+        AppUpdater.ReleaseInfo badHash = new AppUpdater.ReleaseInfo(
+                true, "v3.2.0", "3.2.0", "v3.2.0", "",
+                "Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                baseUrl + "/mirror/releases/v3.2.0/Gerbee-Walkman-3.2.0.apk",
+                "", "",
+                apkBytes.length,
+                sha256Hex("other-content".getBytes(StandardCharsets.UTF_8)),
+                AppUpdater.SOURCE_MIRROR
+        );
+        try {
+            updater.downloadAndVerify(context, badHash, null, new AtomicBoolean(false));
+            fail("Expected mismatched SHA-256 on mirror download to be rejected");
+        } catch (AppUpdater.UpdateException expected) {
+            assertTrue(expected.getMessage().contains("SHA-256"));
+        }
+        File[] remaining = AppUpdater.updateDir(context).listFiles();
+        assertTrue(remaining == null || remaining.length == 0);
     }
 
     @Test
@@ -328,31 +550,40 @@ public class AppUpdaterTest {
             socket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
             worker = new Thread(() -> {
                 while (!socket.isClosed()) {
-                    try (Socket client = socket.accept()) {
-                        client.setSoTimeout(5000);
-                        BufferedReader reader = new BufferedReader(
-                                new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
-                        String requestLine = reader.readLine();
-                        if (requestLine == null) continue;
-                        String uri = requestLine.split(" ", 3)[1];
-                        String header;
-                        while ((header = reader.readLine()) != null && !header.isEmpty()) {
-                        }
-                        HttpReply reply = handler.apply(uri);
-                        StringBuilder head = new StringBuilder();
-                        head.append("HTTP/1.1 ").append(reply.status).append(' ').append(reply.statusText).append("\r\n");
-                        head.append("Content-Type: ").append(reply.contentType).append("\r\n");
-                        if (reply.location != null) {
-                            head.append("Location: ").append(reply.location).append("\r\n");
-                        }
-                        head.append("Connection: close\r\n");
-                        head.append("Content-Length: ").append(reply.body.length).append("\r\n\r\n");
-                        OutputStream out = client.getOutputStream();
-                        out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
-                        if (reply.body.length > 0) {
-                            out.write(reply.body);
-                        }
-                        out.flush();
+                    try {
+                        Socket client = socket.accept();
+                        Thread handlerThread = new Thread(() -> {
+                            try (Socket s = client) {
+                                s.setSoTimeout(5000);
+                                BufferedReader reader = new BufferedReader(
+                                        new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+                                String requestLine = reader.readLine();
+                                if (requestLine == null) return;
+                                String uri = requestLine.split(" ", 3)[1];
+                                String header;
+                                while ((header = reader.readLine()) != null && !header.isEmpty()) {
+                                }
+                                HttpReply reply = handler.apply(uri);
+                                StringBuilder head = new StringBuilder();
+                                head.append("HTTP/1.1 ").append(reply.status).append(' ')
+                                        .append(reply.statusText).append("\r\n");
+                                head.append("Content-Type: ").append(reply.contentType).append("\r\n");
+                                if (reply.location != null) {
+                                    head.append("Location: ").append(reply.location).append("\r\n");
+                                }
+                                head.append("Connection: close\r\n");
+                                head.append("Content-Length: ").append(reply.body.length).append("\r\n\r\n");
+                                OutputStream out = s.getOutputStream();
+                                out.write(head.toString().getBytes(StandardCharsets.US_ASCII));
+                                if (reply.body.length > 0) {
+                                    out.write(reply.body);
+                                }
+                                out.flush();
+                            } catch (Throwable ignored) {
+                            }
+                        }, "updater-loopback-conn");
+                        handlerThread.setDaemon(true);
+                        handlerThread.start();
                     } catch (Throwable ignored) {
                     }
                 }

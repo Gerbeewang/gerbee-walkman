@@ -1639,6 +1639,7 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         String meta = "当前版本：v" + BuildConfig.VERSION_NAME
                 + "  →  最新版本：" + release.displayVersion
+                + "\n更新来源：" + release.sourceDisplayName()
                 + (release.apkSize > 0 ? "\n安装包大小：" + AppUpdater.formatSize(release.apkSize) : "");
         TextView metaView = text(meta, 14, ACCENT, Typeface.BOLD);
         metaView.setSingleLine(false);
@@ -1673,7 +1674,9 @@ public final class MainActivity extends Activity implements PlaybackService.List
 
         LinearLayout box = column(0);
         box.setPadding(dp(22), dp(16), dp(22), dp(12));
-        TextView statusText = text("正在连接 GitHub 下载安装包…", 14, INK, Typeface.NORMAL);
+        TextView statusText = text(
+                "正在连接 " + release.sourceDisplayName() + " 下载安装包…",
+                14, INK, Typeface.NORMAL);
         statusText.setSingleLine(false);
         statusText.setMaxLines(3);
         box.addView(statusText, matchWrap());
@@ -1715,6 +1718,12 @@ public final class MainActivity extends Activity implements PlaybackService.List
                                 statusText.setText("正在下载安装包… 已下载 "
                                         + AppUpdater.formatSize(downloaded));
                             }
+                        }), status -> main.post(() -> {
+                            if (cancelled.get() || isDestroyed() || isFinishing() || !dialog.isShowing()) {
+                                return;
+                            }
+                            bar.setIndeterminate(true);
+                            statusText.setText(status);
                         }), cancelled);
                 main.post(() -> {
                     dismissUpdateDialog(dialog);
@@ -1812,13 +1821,13 @@ public final class MainActivity extends Activity implements PlaybackService.List
         }
         String msg = error == null ? null : error.getMessage();
         if (msg != null) {
-            if (msg.contains("Unable to resolve host")) return "无法连接 GitHub，请检查网络";
-            if (msg.contains("timeout") || msg.contains("timed out")) return "连接 GitHub 超时，请稍后重试";
+            if (msg.contains("Unable to resolve host")) return "无法连接更新服务器，请检查网络";
+            if (msg.contains("timeout") || msg.contains("timed out")) return "连接更新服务器超时，请稍后重试";
             if (msg.contains("Connection refused") || msg.contains("Connection reset")) {
-                return "GitHub 连接中断，请稍后重试";
+                return "更新服务器连接中断，请稍后重试";
             }
         }
-        return "无法从 GitHub 获取更新，请检查网络后重试";
+        return "无法获取更新，请检查网络后重试";
     }
 
     private LinearLayout page(String title, String subtitle) {
